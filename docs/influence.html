@@ -88,6 +88,8 @@
       });
   });
 
+  // Pre-1993 businesses have no Curia Vista record, so they come without a URL.
+  const bizLink = (url, number) => url ? el('a', { href: url, text: number }) : el('span', { text: number, title: 'No Curia Vista record' });
   const COUNCIL = { NR: 'National Council', SR: 'Council of States' };
   const DECISION = { yes: 'Yes', no: 'No', abstain: 'Abstained', absent: 'Did not vote', excused: 'Excused', resigned: 'Resigned', president: 'Presiding (no vote)' };
   const tally = (c) => `${c.yes || 0} yes · ${c.no || 0} no · ${(c.abstain || 0) + (c.president || 0)} abstain`;
@@ -109,9 +111,10 @@
     a.businesses.forEach(b => {
       const fv = el('ul', { class: 'plain muted' });
       (b.final_votes || []).forEach(v => fv.append(el('li', { text:
-        `Final vote ${COUNCIL[v.council]} ${(v.date || '').slice(0, 10)}: ${tally(v.counts)}' — ' + (v.bill || 'bill title not published')}` })));
+        `Final vote ${COUNCIL[v.council]} ${(v.date || '').slice(0, 10)}: ${tally(v.counts)} — ${v.bill || 'bill title not published'}` +
+        (v.attributed ? '' : ' (one of several bills in this business; may not concern this act)') })));
       bl.append(el('li', {},
-        el('a', { href: b.url, text: b.number }), ` ${b.title || '(no title)'} `,
+        bizLink(b.url, b.number), ` ${b.title || '(no title)'} `,
         ...b.committees.map(c => el('span', { class: 'pill', text: c })),
         b.final_votes && b.final_votes.length ? fv : null));
     });
@@ -144,13 +147,15 @@
           const vb = el('tbody');
           mine.forEach(v => {
             const d = v.decisions[p.lobbywatch_id];
-            vb.append(el('tr', {}, el('td', {}, el('a', { href: v.url, text: v.number })), el('td', { text: v.bill || '(title not published)' }),
+            vb.append(el('tr', {}, el('td', {}, bizLink(v.url, v.number)), el('td', { text: (v.bill || '(title not published)') + (v.attributed ? '' : ' *') }),
               el('td', { text: COUNCIL[v.council] }), el('td', { text: (v.date || '').slice(0, 10) }),
               el('td', { class: d === 'yes' ? 'v-yes' : d === 'no' ? 'v-no' : '', text: DECISION[d] || d })));
           });
           vt.append(vb);
-          const nYes = mine.filter(v => v.decisions[p.lobbywatch_id] === 'yes').length;
-          const nNo = mine.filter(v => v.decisions[p.lobbywatch_id] === 'no').length;
+          // Summary counts only votes clearly on this act's bill (see * in the table).
+          const sure = mine.filter(v => v.attributed);
+          const nYes = sure.filter(v => v.decisions[p.lobbywatch_id] === 'yes').length;
+          const nNo = sure.filter(v => v.decisions[p.lobbywatch_id] === 'no').length;
           const badges = el('ul', { class: 'plain' });
           p.badges.forEach(b => badges.append(el('li', {},
             `${b.holder}${b.function ? ' (' + b.function + ')' : ''}${b.occupation ? ', ' + b.occupation : ''}`,
@@ -160,10 +165,11 @@
               el('span', { class: m.length ? 'pill match' : 'pill', text: `${m.length} in-sector` }),
               el('span', { class: 'pill', text: `${p.interests.length} mandates` }),
               el('span', { class: 'pill', text: `${p.badges.length} badges` }),
-              mine.length ? el('span', { class: 'pill', text: `final votes: ${nYes} yes · ${nNo} no · ${mine.length - nYes - nNo} other` }) : null),
+              sure.length ? el('span', { class: 'pill', text: `final votes: ${nYes} yes · ${nNo} no · ${sure.length - nYes - nNo} other` }) : null),
             el('div', {}, t,
               el('h3', { text: 'Final votes on this act' }),
               mine.length ? vt : el('p', { class: 'muted', text: 'No final vote on record while in office (or not yet in parliament).' }),
+              mine.some(v => !v.attributed) ? el('p', { class: 'muted', text: '* One of several bills in this business; it may not be the one that changed this act. Not counted in the summary.' }) : null,
               el('h3', { text: 'Access badges' }), p.badges.length ? badges : el('p', { class: 'muted', text: 'None declared.' }),
               el('p', { class: 'muted' }, el('a', { href: `https://daten.lobbywatch.ch/de/parlamentarier/${p.lobbywatch_id}`, text: 'Profile on Lobbywatch.ch' })))));
         });

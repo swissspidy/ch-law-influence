@@ -77,12 +77,16 @@ def sparql_csv(query: str) -> list[dict]:
 
 def norm_business(pid: str) -> str | None:
     """Fedlex parliamentDraftId -> Curia Vista short number ("21.063")."""
-    pid = pid.strip().removeprefix("zu")
-    m = re.fullmatch(r"(\d{2}|\d{4})\.(\d{3,4})", pid)
+    # Seen in Fedlex: "21.063", "1991.071", "zu99.467", "Zu01.401", "zu 08.473", "00.073-1", "13..045".
+    pid = re.sub(r"^zu\s*", "", pid.strip(), flags=re.I)
+    pid = re.sub(r"\.{2,}", ".", pid)
+    m = re.fullmatch(r"(\d{2}|\d{4})\.(\d{3,4})(?:-\d+)?", pid)
     if not m:
         return None
-    yy = m.group(1)[-2:]
-    return f"{yy}.{m.group(2)}"
+    yy, seq = m.group(1)[-2:], m.group(2)
+    if yy == "00" and int(seq) == 0:
+        return None  # "00.000" placeholder
+    return f"{yy}.{seq}"
 
 
 # ---------------------------------------------------------------- 1. Fedlex
@@ -149,6 +153,25 @@ def fetch_preconsultations(numbers: set[str], cache: Path) -> dict[str, dict]:
     return have
 
 
+def fetch_business_ids(numbers: set[str], cache: Path) -> dict[str, dict]:
+    """Curia Vista business id and title per short number; absent when Curia Vista has no record."""
+    path = cache / "odata_business.json"
+    have: dict[str, dict | None] = json.loads(path.read_text()) if path.exists() else {}
+    todo = sorted(n for n in numbers if n not in have)
+    print(f"[odata] businesses: {len(have)} cached, {len(todo)} to fetch")
+    for i in range(0, len(todo), 15):
+        chunk = todo[i:i + 15]
+        flt = "Language eq 'DE' and (" + " or ".join(f"BusinessShortNumber eq '{n}'" for n in chunk) + ")"
+        rows = _odata_all(f"{ODATA}/Business?" + urllib.parse.urlencode(
+            {"$filter": flt, "$format": "json", "$select": "ID,BusinessShortNumber,Title"}))
+        for n in chunk:
+            have[n] = None
+        for r in rows:
+            have[r["BusinessShortNumber"]] = {"id": r["ID"], "title": r["Title"]}
+        path.write_text(json.dumps(have, ensure_ascii=False))
+    return {k: v for k, v in have.items() if v}
+
+
 # ------------------------------------------------------- 2b. Final votes
 
 # National Council decisions (OData DecisionText) and Council of States decisions (OpenParlData `vote`).
@@ -183,13 +206,19 @@ def _nr_decision(text: str) -> str:
     return NR_DECISION.get(text, text)
 
 
+def is_final_vote(subject: str | None) -> bool:
+    """The DE dataset labels some final votes in French or Italian, sometimes with a prefix/suffix."""
+    s = (subject or "").strip()
+    return bool(re.search(r"Schlussabstimmung|Vote final|Votazione finale", s)) and not s.startswith("Ordnungsantrag")
+
+
 def _final_votes_for(number: str) -> list[dict]:
     """All final votes (both councils) on one business, with each member's decision by PersonNumber."""
     flt = f"Language eq 'DE' and BusinessShortNumber eq '{number}'"
     nr = [v for v in _odata_all(f"{ODATA}/Vote?" + urllib.parse.urlencode({
               "$filter": flt, "$format": "json",
               "$select": "ID,Subject,BillTitle,SessionName,MeaningYes,VoteEnd"}))
-          if (v.get("Subject") or "").strip() == "Schlussabstimmung"]
+          if is_final_vote(v.get("Subject"))]
     out = []
     for v in sorted(nr, key=lambda v: _odata_date(v["VoteEnd"]) or ""):
         rows = _odata_all(f"{ODATA}/Voting?" + urllib.parse.urlencode({
@@ -211,7 +240,7 @@ def _final_votes_for(number: str) -> list[dict]:
     if aff:
         vts = json.loads(http_get(f"{OPD}/affairs/{aff[0]['id']}/votings?limit=500"))["data"]
         sr = sorted((v for v in vts if str(v.get("external_id", "")).startswith("Council_2_")
-                     and ((v.get("title") or {}).get("de") or "").strip() == "Schlussabstimmung"),
+                     and is_final_vote((v.get("title") or {}).get("de"))),
                     key=lambda v: v["date"])
         nr_bills = [o["bill"] for o in out]
         for k, v in enumerate(sr):
@@ -257,10 +286,16 @@ def votes_for_act(abbr: str | None, title: str, votes: list[dict]) -> list[dict]
     hit = [v for v in votes if concerns(v["bill"])]
     if hit:
         # Council of States votes with an unknown bill can't be attributed safely.
-        return hit
+        return [v | {"attributed": True} for v in hit]
     # Otherwise the act was amended via another bill's annex: keep every final vote except on decrees
-    # about popular initiatives, which don't change statute law.
-    return [v for v in votes if not (v["bill"] or "").startswith("Bundesbeschluss über die Volksinitiative")]
+    # about popular initiatives, which don't change statute law. That is only unambiguous when each
+    # council voted on a single bill; with several bills, the votes are about the business as a whole.
+    rest = [v for v in votes if not (v["bill"] or "").startswith("Bundesbeschluss über die Volksinitiative")]
+    per_council: dict[str, int] = {}
+    for v in rest:
+        per_council[v["council"]] = per_council.get(v["council"], 0) + 1
+    single = all(n == 1 for n in per_council.values())
+    return [v | {"attributed": single} for v in rest]
 
 
 # ----------------------------------------------------------- 3. Lobbywatch
@@ -387,6 +422,7 @@ def main() -> int:
 
     pre = fetch_preconsultations(numbers, cache)
     finals = fetch_final_votes(numbers, cache)
+    biz_ids = fetch_business_ids(numbers, cache)
     lw = load_lobbywatch(cache, args.refresh)
     persons, committees, members = build_people(lw)
     pnum2lw = {p["person_number"]: pid for pid, p in persons.items() if p.get("person_number")}
@@ -405,17 +441,20 @@ def main() -> int:
                              for n, d in v["decisions"].items()}
                 for d in decisions.values():
                     counts[d] = counts.get(d, 0) + 1
-                fv.append({k: v[k] for k in ("council", "id", "date", "bill", "meaning_yes")} | {
+                fv.append({k: v[k] for k in ("council", "id", "date", "bill", "meaning_yes", "attributed")} | {
                     "counts": counts,
                     # Only sitting members tracked by Lobbywatch, keyed by Lobbywatch id.
                     "decisions": {pnum2lw[n]: d for n, d in decisions.items() if n in pnum2lw},
                 })
+            known = biz_ids.get(b)
             businesses.append({
-                "number": b, "title": info.get("title"), "type": info.get("type"),
+                "number": b, "title": info.get("title") or (known or {}).get("title"), "type": info.get("type"),
                 "committees": sorted(c["abbr"] for c in cs.values() if c["abbr"]),
                 "final_votes": fv,
-                "url": f"https://www.parlament.ch/de/ratsbetrieb/suche-curia-vista/geschaeft?AffairId="
-                       f"{2000 + int(b[:2]) if int(b[:2]) < 50 else 1900 + int(b[:2])}{int(b[3:]):04d}",
+                # Link only businesses Curia Vista knows; older ones (roughly pre-1993) have no record and
+                # the page would render empty.
+                "url": (f"https://www.parlament.ch/de/ratsbetrieb/suche-curia-vista/geschaeft?AffairId={known['id']}"
+                        if known else None),
             })
             for n, c in cs.items():
                 comm_nums[n] = max(comm_nums.get(n, ""), c.get("first") or "")
@@ -451,7 +490,7 @@ def main() -> int:
         },
         "caveats": [
             "Committee members and interests are the CURRENT ones, not those at the time a business was debated.",
-            "Only acts amended or enacted via a business that Fedlex links to Curia Vista are covered (mostly ~2019+).",
+            "Only acts amended or enacted via a business that Fedlex links to Curia Vista are covered (about a quarter from 2019 on, the rest mostly 2000-2018).",
             "A declared interest is a disclosed fact, not evidence of improper influence.",
             "Final votes are shown only for members still in office. Council of States final votes are matched"
             " to bills by order when a business has several bills.",
