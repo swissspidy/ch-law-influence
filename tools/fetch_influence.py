@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Link Swiss federal acts to the parliamentary committees that handle them, and
+to the declared interests and access-badge holders of those committees' members.
+
+Join chain (all public sources):
+
+  Fedlex SR act (eli/cc/...)                         data/catalog.json
+    <- AS/RO/RU act (eli/oc/...) amending or enacting it      Fedlex SPARQL
+    <- draft with jolux:parliamentDraftId ("21.063")          Fedlex SPARQL
+    -> pre-consulting committees (SGK-N, WAK-S, ...)          Parliament OData (Preconsultation)
+    -> current committee members                              Lobbywatch export (in_kommission)
+    -> their current mandates & badge holders (+ badge
+       holders' own mandates), tagged with the Lobbywatch
+       sector ("Branche") each organisation belongs to         Lobbywatch export
+
+A mandate is flagged `sector_match` when Lobbywatch assigns the organisation to a
+sector that the committee is responsible for (branche.kommission_id/kommission2_id).
+
+Licensing: Lobbywatch data is CC BY-SA 4.0 for *current* records only; historised
+records are copyrighted and must not be redistributed. This script therefore keeps
+only rows without an end date (`bis`), and the output inherits CC BY-SA 4.0.
+See https://lobbywatch.ch/datenexport/.
+
+Output: results/influence.json
+"""
+
+import argparse
+import csv
+import datetime
+import io
+import json
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FEDLEX = "https://fedlex.data.admin.ch/sparqlendpoint"
+ODATA = "https://ws.parlament.ch/odata.svc"
+LW_EXPORT = "https://cms.lobbywatch.ch/sites/lobbywatch.ch/files/exports/lobbywatch_export_flat.json.zip"
+UA = "lean-ch-law/0.1 (+https://github.com/swissspidy/lean-ch-law)"
+ELI = "https://fedlex.data.admin.ch/eli/"
+
+LW_TABLES = [
+    "parlamentarier", "partei", "kommission", "in_kommission", "interessenbindung",
+    "interessenbindung_jahr", "organisation", "interessengruppe", "branche",
+    "zutrittsberechtigung", "person", "mandat",
+]
+
+
+def http_get(url: str, accept: str = "application/json", timeout: int = 180) -> bytes:
+    req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": UA})
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception:
+            if attempt == 3:
+                raise
+            time.sleep(2 * (attempt + 1))
+    raise RuntimeError("unreachable")
+
+
+def sparql_csv(query: str) -> list[dict]:
+    url = FEDLEX + "?" + urllib.parse.urlencode({"query": query})
+    raw = http_get(url, accept="text/csv", timeout=300).decode("utf-8")
+    return list(csv.DictReader(io.StringIO(raw)))
+
+
+def norm_business(pid: str) -> str | None:
+    """Fedlex parliamentDraftId -> Curia Vista short number ("21.063")."""
+    pid = pid.strip().removeprefix("zu")
+    m = re.fullmatch(r"(\d{2}|\d{4})\.(\d{3,4})", pid)
+    if not m:
+        return None
+    yy = m.group(1)[-2:]
+    return f"{yy}.{m.group(2)}"
+
+
+# ---------------------------------------------------------------- 1. Fedlex
+
+def fetch_act_businesses(cache: Path) -> dict[str, set[str]]:
+    """eli/cc/... -> {business numbers} via amending and enacting AS acts."""
+    path = cache / "fedlex_act_business.json"
+    if path.exists():
+        return {k: set(v) for k, v in json.loads(path.read_text()).items()}
+    prefix = "PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>\n"
+    q_amend = prefix + """SELECT DISTINCT ?task ?pid WHERE {
+      ?d jolux:parliamentDraftId ?pid ; jolux:hasResultingLegalResource ?oc .
+      ?task jolux:actToTakeIntoAccount ?oc . }"""
+    q_basic = prefix + """SELECT DISTINCT ?cc ?pid WHERE {
+      ?d jolux:parliamentDraftId ?pid ; jolux:hasResultingLegalResource ?oc .
+      ?cc jolux:basicAct ?oc . }"""
+    out: dict[str, set[str]] = {}
+    print("[fedlex] amending acts -> consolidation tasks ...")
+    for r in sparql_csv(q_amend):
+        m = re.match(re.escape(ELI) + r"pudocc/(cc/.+?)/\d{8}/\d+/task$", r["task"])
+        b = norm_business(r["pid"])
+        if m and b:
+            out.setdefault(ELI + m.group(1), set()).add(b)
+    print("[fedlex] enacting acts ...")
+    for r in sparql_csv(q_basic):
+        b = norm_business(r["pid"])
+        if b:
+            out.setdefault(r["cc"], set()).add(b)
+    path.write_text(json.dumps({k: sorted(v) for k, v in out.items()}, indent=0))
+    return out
+
+
+# ------------------------------------------------------- 2. Parliament OData
+
+def fetch_preconsultations(numbers: set[str], cache: Path) -> dict[str, dict]:
+    path = cache / "odata_preconsultation.json"
+    have: dict[str, dict] = json.loads(path.read_text()) if path.exists() else {}
+    todo = sorted(n for n in numbers if n not in have)
+    print(f"[odata] preconsultations: {len(have)} cached, {len(todo)} to fetch")
+    for i in range(0, len(todo), 15):
+        chunk = todo[i:i + 15]
+        flt = "Language eq 'DE' and (" + " or ".join(
+            f"BusinessShortNumber eq '{n}'" for n in chunk) + ")"
+        url = f"{ODATA}/Preconsultation?" + urllib.parse.urlencode({
+            "$filter": flt, "$format": "json",
+            "$select": "BusinessShortNumber,BusinessTitle,BusinessTypeAbbreviation,"
+                       "CommitteeNumber,Abbreviation1,CommitteeName,PreconsultationDate",
+        })
+        rows = json.loads(http_get(url))["d"]
+        for n in chunk:
+            have.setdefault(n, {"title": None, "type": None, "committees": {}})
+        for r in rows:
+            b = have[r["BusinessShortNumber"]]
+            b["title"] = r["BusinessTitle"]
+            b["type"] = r["BusinessTypeAbbreviation"]
+            ms = re.search(r"\d+", r["PreconsultationDate"] or "")
+            date = (datetime.datetime.fromtimestamp(int(ms.group()) / 1000, datetime.UTC)
+                    .date().isoformat() if ms else None)
+            c = b["committees"].setdefault(str(r["CommitteeNumber"]), {
+                "abbr": r["Abbreviation1"], "name": r["CommitteeName"], "first": date})
+            if date and (not c["first"] or date < c["first"]):
+                c["first"] = date
+        path.write_text(json.dumps(have, ensure_ascii=False, indent=0))
+    return have
+
+
+# ----------------------------------------------------------- 3. Lobbywatch
+
+def load_lobbywatch(cache: Path, refresh: bool) -> dict[str, list[dict]]:
+    zpath = cache / "lobbywatch_export_flat.json.zip"
+    if refresh or not zpath.exists():
+        print("[lobbywatch] downloading weekly export ...")
+        zpath.write_bytes(http_get(LW_EXPORT, accept="application/zip", timeout=600))
+    tables = {}
+    with zipfile.ZipFile(zpath) as z:
+        names = {Path(n).name: n for n in z.namelist()}
+        for t in LW_TABLES:
+            rows = json.loads(z.read(names[f"flat_{t}.json"]))
+            # Normalise numeric ids/foreign keys to strings so joins don't depend on JSON typing.
+            tables[t] = [{k: (str(v) if isinstance(v, int) and not isinstance(v, bool) else v)
+                          for k, v in r.items()} for r in rows]
+    return tables
+
+
+def is_current(row: dict) -> bool:
+    return not row.get("bis")
+
+
+def build_people(lw: dict[str, list[dict]]) -> tuple[dict, dict, dict]:
+    """Returns (persons, committees_by_parl_number, members_by_lw_committee)."""
+    by_id = lambda t: {r["id"]: r for r in lw[t]}  # noqa: E731
+    org, grp, br = by_id("organisation"), by_id("interessengruppe"), by_id("branche")
+    kom, partei, person = by_id("kommission"), by_id("partei"), by_id("person")
+
+    # Most recent compensation figure per current mandate (as shown on lobbywatch.ch).
+    pay: dict[str, tuple[str, str]] = {}
+    for r in lw["interessenbindung_jahr"]:
+        cur = pay.get(r["interessenbindung_id"])
+        if r.get("verguetung") is not None and (cur is None or r["jahr"] > cur[0]):
+            pay[r["interessenbindung_id"]] = (r["jahr"], r["verguetung"])
+
+    def org_info(oid: str) -> dict:
+        o = org.get(oid) or {}
+        g = grp.get(o.get("interessengruppe_id") or "") or {}
+        b = br.get(g.get("branche_id") or "") or {}
+        return {
+            "org": o.get("anzeige_name_de") or o.get("name_de") or o.get("name"),
+            "org_uid": o.get("uid"),
+            "lobby_group": g.get("name_de"),
+            "sector": b.get("name_de"),
+            "sector_committees": sorted({k for k in (b.get("kommission_id"), b.get("kommission2_id")) if k}),
+        }
+
+    committees = {}
+    for k in kom.values():
+        if k.get("parlament_committee_number") and is_current(k):
+            committees[k["parlament_committee_number"]] = {
+                "lw_id": k["id"], "abbr": k["abkuerzung_de"] or k["abkuerzung"],
+                "name": k["name_de"] or k["name"]}
+
+    sitting = {p["id"]: p for p in lw["parlamentarier"] if not p.get("im_rat_bis")}
+    persons: dict[str, dict] = {}
+    for p in sitting.values():
+        persons[p["id"]] = {
+            "name": f'{p["vorname"]} {p["nachname"]}',
+            "party": (partei.get(p.get("partei_id") or "") or {}).get("abkuerzung_de") or p.get("partei"),
+            "canton": p.get("kanton"), "council": p.get("rat_de"),
+            "lobbywatch_id": p["id"], "parlament_number": p.get("parlament_number"),
+            "interests": [], "badges": [],
+        }
+    for r in lw["interessenbindung"]:
+        if r["parlamentarier_id"] in persons and is_current(r):
+            item = {"art": r["art"], "function": r["funktion_im_gremium"], "since": r["von"],
+                    **org_info(r["organisation_id"])}
+            if r["id"] in pay:
+                year, chf = pay[r["id"]]
+                item["compensation_year"] = year
+                # Lobbywatch stores the 2022+ legal minimum (paid / unpaid) as sentinel values.
+                # Interpretation of 0/1/-1 inferred from the value distribution; confirm with Lobbywatch.
+                item["compensation"] = {"0": "unpaid", "1": "paid", "-1": "unknown"}.get(chf, "amount")
+                if item["compensation"] == "amount":
+                    item["compensation_chf"] = int(chf)
+            persons[r["parlamentarier_id"]]["interests"].append(item)
+
+    mandates: dict[str, list[dict]] = {}
+    for m in lw["mandat"]:
+        if is_current(m):
+            mandates.setdefault(m["person_id"], []).append(
+                {"art": m["art"], "function": m["funktion_im_gremium"], **org_info(m["organisation_id"])})
+    for z in lw["zutrittsberechtigung"]:
+        if z["parlamentarier_id"] in persons and is_current(z):
+            pe = person.get(z["person_id"]) or {}
+            persons[z["parlamentarier_id"]]["badges"].append({
+                "holder": f'{pe.get("vorname", "")} {pe.get("nachname", "")}'.strip(),
+                "function": z.get("funktion"), "occupation": pe.get("beruf"),
+                "mandates": mandates.get(z["person_id"], []),
+            })
+
+    members: dict[str, list[str]] = {}
+    for r in lw["in_kommission"]:
+        if is_current(r) and r["parlamentarier_id"] in persons:
+            members.setdefault(r["kommission_id"], []).append(r["parlamentarier_id"])
+    return persons, committees, members
+
+
+# ------------------------------------------------------------------ main
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--refresh", action="store_true", help="ignore caches and refetch everything")
+    ap.add_argument("--out", default=str(ROOT / "results" / "influence.json"))
+    args = ap.parse_args()
+
+    cache = ROOT / "data" / "influence"
+    cache.mkdir(parents=True, exist_ok=True)
+    if args.refresh:
+        for f in cache.glob("*.json"):
+            f.unlink()
+
+    catalog = json.loads((ROOT / "data" / "catalog.json").read_text())["active_by_sr"]
+    eli2sr = {v["eli"]: sr for sr, v in catalog.items()}
+
+    act_biz = fetch_act_businesses(cache)
+    sr_biz = {eli2sr[cc]: sorted(b) for cc, b in act_biz.items() if cc in eli2sr}
+    numbers = {b for bs in sr_biz.values() for b in bs}
+    print(f"[join] {len(sr_biz)} active acts <- {len(numbers)} parliamentary businesses")
+
+    pre = fetch_preconsultations(numbers, cache)
+    lw = load_lobbywatch(cache, args.refresh)
+    persons, committees, members = build_people(lw)
+
+    acts = {}
+    for sr, bs in sorted(sr_biz.items()):
+        businesses, comm_nums, comm_count = [], {}, {}
+        for b in bs:
+            info = pre.get(b) or {}
+            cs = info.get("committees", {})
+            businesses.append({
+                "number": b, "title": info.get("title"), "type": info.get("type"),
+                "committees": sorted(c["abbr"] for c in cs.values() if c["abbr"]),
+                "url": f"https://www.parlament.ch/de/ratsbetrieb/suche-curia-vista/geschaeft?AffairId="
+                       f"{2000 + int(b[:2]) if int(b[:2]) < 50 else 1900 + int(b[:2])}{int(b[3:]):04d}",
+            })
+            for n, c in cs.items():
+                comm_nums[n] = max(comm_nums.get(n, ""), c.get("first") or "")
+                comm_count[n] = comm_count.get(n, 0) + 1
+        comms = []
+        # Lead committees first: those that pre-consulted most of this act's businesses, then most recent.
+        for n, last in sorted(comm_nums.items(), key=lambda kv: (comm_count[kv[0]], kv[1]), reverse=True):
+            c = committees.get(n)
+            if not c:
+                continue  # subcommittees, joint/ad-hoc committees not tracked by Lobbywatch
+            mem = members.get(c["lw_id"], [])
+            matched = sum(
+                1 for pid in mem for i in persons[pid]["interests"] if c["lw_id"] in i["sector_committees"])
+            comms.append({**c, "parlament_committee_number": n, "businesses": comm_count[n],
+                          "last_preconsultation": last or None,
+                          "members": mem, "sector_matched_interests": matched})
+        acts[sr] = {
+            "sr": sr, "abbr": catalog[sr]["abbrs"].get("de"), "title": catalog[sr]["titles"].get("de"),
+            "eli": catalog[sr]["eli"], "businesses": businesses, "committees": comms,
+        }
+
+    used = {pid for a in acts.values() for c in a["committees"] for pid in c["members"]}
+    out = {
+        "generated_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        "license": "CC BY-SA 4.0 (derived from Lobbywatch.ch current data; see https://lobbywatch.ch/datenexport/)",
+        "sources": {
+            "fedlex": FEDLEX, "parliament_odata": ODATA + "/Preconsultation",
+            "lobbywatch": LW_EXPORT,
+        },
+        "caveats": [
+            "Committee members and interests are the CURRENT ones, not those at the time a business was debated.",
+            "Only acts amended or enacted via a business that Fedlex links to Curia Vista are covered (mostly ~2019+).",
+            "A declared interest is a disclosed fact, not evidence of improper influence.",
+        ],
+        "stats": {"acts": len(acts), "businesses": len(numbers), "persons": len(used)},
+        "acts": acts,
+        "persons": {pid: persons[pid] for pid in sorted(used, key=int)},
+    }
+    Path(args.out).write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+    print(f"[done] {args.out}: {out['stats']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

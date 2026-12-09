@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Who oversees this law? · lean-ch-law</title>
+<style>
+  :root { --background:#f8fafc; --foreground:#0f172a; --card:#fff; --border:#e2e8f0; --muted:#64748b; --primary:#dc2626; --hl:#fef3c7; --hl-fg:#78350f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --background:#0b0f17; --foreground:#f1f5f9; --card:#131a26; --border:#243044; --muted:#94a3b8; --primary:#ef4444; --hl:#3b2f0b; --hl-fg:#fde68a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--background); color:var(--foreground); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 64px; }
+  header { border-bottom:1px solid var(--border); padding-bottom:16px; margin-bottom:20px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  h2 { font-size: 1.15rem; margin: 28px 0 8px; }
+  a { color: var(--primary); }
+  .muted { color: var(--muted); font-size: .9rem; }
+  .note { background: var(--card); border:1px solid var(--border); border-radius:8px; padding:10px 14px; font-size:.9rem; }
+  input[type=search] { width:100%; padding:10px 12px; font:inherit; border:1px solid var(--border); border-radius:8px; background:var(--card); color:inherit; }
+  #suggest { list-style:none; margin:4px 0 0; padding:0; border:1px solid var(--border); border-radius:8px; background:var(--card); max-height:320px; overflow:auto; }
+  #suggest:empty { display:none; }
+  #suggest button { all:unset; display:block; width:100%; padding:6px 12px; cursor:pointer; }
+  #suggest button:hover, #suggest button:focus-visible { background: var(--background); outline: 2px solid var(--primary); outline-offset:-2px; }
+  table { width:100%; border-collapse: collapse; font-size:.9rem; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--border); vertical-align: top; }
+  details { background:var(--card); border:1px solid var(--border); border-radius:8px; margin:8px 0; }
+  summary { padding:10px 14px; cursor:pointer; }
+  details > div { padding: 0 14px 12px; }
+  .pill { display:inline-block; padding:0 8px; border-radius:999px; border:1px solid var(--border); font-size:.8rem; margin-right:4px; }
+  .match { background: var(--hl); color: var(--hl-fg); }
+  ul.plain { margin:4px 0; padding-left: 18px; }
+  label { font-size:.9rem; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Who oversees this law?</h1>
+    <p class="muted">For each Swiss federal act: the parliamentary businesses that enacted or amended it, the committees that
+      pre-consulted them, and those committees' <em>current</em> members with their declared mandates and access-badge holders.
+      <a href="./">← Back to the explorer</a></p>
+    <p class="note">Sources: <a href="https://www.fedlex.admin.ch">Fedlex</a> (act ↔ business),
+      <a href="https://ws.parlament.ch/odata.svc/">Parliament OData</a> (business ↔ committee),
+      <a href="https://lobbywatch.ch">Lobbywatch.ch</a> (mandates, badges; CC BY-SA 4.0).
+      A declared interest is a disclosed fact, not evidence of improper influence. Members and interests are today's, not
+      those at the time of the debate. <span id="gen"></span></p>
+  </header>
+
+  <label for="q">Search an act by SR number, abbreviation or title</label>
+  <input id="q" type="search" placeholder="e.g. KVG, 832.10, Obligationenrecht" autocomplete="off">
+  <ul id="suggest" role="listbox"></ul>
+
+  <section id="act" aria-live="polite"></section>
+</main>
+<script>
+(async () => {
+  const res = await fetch('data/influence.json');
+  const data = await res.json();
+  const acts = Object.values(data.acts);
+  const P = data.persons;
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, attrs = {}, ...kids) => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') e.className = v; else if (k === 'text') e.textContent = v; else e.setAttribute(k, v);
+    }
+    for (const k of kids) if (k != null) e.append(k);
+    return e;
+  };
+  $('#gen').textContent = `Generated ${data.generated_at.slice(0, 10)} · ${data.stats.acts} acts · ${data.stats.businesses} businesses.`;
+
+  const q = $('#q'), sug = $('#suggest');
+  q.addEventListener('input', () => {
+    const s = q.value.trim().toLowerCase();
+    sug.replaceChildren();
+    if (s.length < 2) return;
+    acts.filter(a => a.sr.startsWith(s) || (a.abbr || '').toLowerCase().includes(s) || (a.title || '').toLowerCase().includes(s))
+      .slice(0, 30)
+      .forEach(a => {
+        const b = el('button', { type: 'button', text: `SR ${a.sr} — ${a.abbr ? a.abbr + ': ' : ''}${a.title}` });
+        b.addEventListener('click', () => { location.hash = a.sr; sug.replaceChildren(); });
+        sug.append(el('li', { role: 'option' }, b));
+      });
+  });
+
+  const comp = (i) => i.compensation === 'amount' ? `CHF ${i.compensation_chf.toLocaleString('de-CH')} (${i.compensation_year})`
+    : i.compensation ? `${i.compensation} (${i.compensation_year})` : '';
+
+  function render(sr) {
+    const a = data.acts[sr];
+    const root = $('#act');
+    root.replaceChildren();
+    if (!a) return;
+    q.value = `${a.abbr || ''} ${a.sr}`.trim();
+    root.append(
+      el('h2', { text: `SR ${a.sr}${a.abbr ? ' · ' + a.abbr : ''}` }),
+      el('p', {}, el('a', { href: a.eli, text: a.title })),
+      el('h2', { text: 'Parliamentary businesses' }),
+    );
+    const bl = el('ul', { class: 'plain' });
+    a.businesses.forEach(b => bl.append(el('li', {},
+      el('a', { href: b.url, text: b.number }), ` ${b.title || '(no title)'} `,
+      ...b.committees.map(c => el('span', { class: 'pill', text: c })))));
+    root.append(bl);
+
+    a.committees.forEach(c => {
+      root.append(el('h2', { text: `${c.abbr} — ${c.name}` }),
+        el('p', { class: 'muted', text: `Pre-consulted ${c.businesses} business(es) on this act, last ${c.last_preconsultation || 'n/a'}. ` +
+          `${c.members.length} current members; ${c.sector_matched_interests} mandates in sectors this committee oversees (highlighted).` }));
+      const onlyMatch = el('input', { type: 'checkbox', id: `m-${c.abbr}` });
+      root.append(el('label', { for: `m-${c.abbr}` }, onlyMatch, ' only show mandates in this committee\'s sectors'));
+      const box = el('div');
+      root.append(box);
+      const draw = () => {
+        box.replaceChildren();
+        const ranked = c.members.map(id => P[id]).map(p => ({ p, m: p.interests.filter(i => i.sector_committees.includes(c.lw_id)) }))
+          .sort((x, y) => y.m.length - x.m.length);
+        ranked.forEach(({ p, m }) => {
+          const ints = onlyMatch.checked ? m : [...m, ...p.interests.filter(i => !m.includes(i))];
+          const t = el('table', {}, el('thead', {}, el('tr', {}, ...['Organisation', 'Role', 'Sector', 'Compensation'].map(h => el('th', { text: h })))));
+          const tb = el('tbody');
+          ints.forEach(i => tb.append(el('tr', { class: i.sector_committees.includes(c.lw_id) ? 'match' : '' },
+            el('td', { text: i.org || '' }), el('td', { text: [i.art, i.function].filter(Boolean).join(' / ') }),
+            el('td', { text: [i.sector, i.lobby_group].filter(Boolean).join(' › ') }), el('td', { text: comp(i) }))));
+          t.append(tb);
+          const badges = el('ul', { class: 'plain' });
+          p.badges.forEach(b => badges.append(el('li', {},
+            `${b.holder}${b.function ? ' (' + b.function + ')' : ''}${b.occupation ? ', ' + b.occupation : ''}`,
+            b.mandates.length ? el('span', { class: 'muted', text: ' — ' + b.mandates.map(x => x.org).filter(Boolean).join('; ') }) : null)));
+          box.append(el('details', {},
+            el('summary', {}, el('strong', { text: p.name }), ` ${p.party || ''} · ${p.canton || ''} · ${p.council || ''} — `,
+              el('span', { class: m.length ? 'pill match' : 'pill', text: `${m.length} in-sector` }),
+              el('span', { class: 'pill', text: `${p.interests.length} mandates` }),
+              el('span', { class: 'pill', text: `${p.badges.length} badges` })),
+            el('div', {}, t, el('h3', { text: 'Access badges' }), p.badges.length ? badges : el('p', { class: 'muted', text: 'None declared.' }),
+              el('p', { class: 'muted' }, el('a', { href: `https://daten.lobbywatch.ch/de/parlamentarier/${p.lobbywatch_id}`, text: 'Profile on Lobbywatch.ch' })))));
+        });
+      };
+      onlyMatch.addEventListener('change', draw);
+      draw();
+    });
+  }
+  window.addEventListener('hashchange', () => render(decodeURIComponent(location.hash.slice(1))));
+  render(decodeURIComponent(location.hash.slice(1)) || '832.10');
+})();
+</script>
+</body>
+</html>
