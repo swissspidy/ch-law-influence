@@ -12,6 +12,9 @@ Join chain (all public sources):
     -> their current mandates & badge holders (+ badge
        holders' own mandates), tagged with the Lobbywatch
        sector ("Branche") each organisation belongs to         Lobbywatch export
+    -> final votes ("Schlussabstimmung") per member:
+       National Council                                       Parliament OData (Vote, Voting)
+       Council of States                                      OpenParlData.ch (votings, votes)
 
 A mandate is flagged `sector_match` when Lobbywatch assigns the organisation to a
 sector that the committee is responsible for (branche.kommission_id/kommission2_id).
@@ -25,6 +28,7 @@ Output: results/influence.json
 """
 
 import argparse
+import concurrent.futures
 import csv
 import datetime
 import io
@@ -40,6 +44,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FEDLEX = "https://fedlex.data.admin.ch/sparqlendpoint"
 ODATA = "https://ws.parlament.ch/odata.svc"
+OPD = "https://api.openparldata.ch/v1"
 LW_EXPORT = "https://cms.lobbywatch.ch/sites/lobbywatch.ch/files/exports/lobbywatch_export_flat.json.zip"
 UA = "lean-ch-law/0.1 (+https://github.com/swissspidy/lean-ch-law)"
 ELI = "https://fedlex.data.admin.ch/eli/"
@@ -144,6 +149,119 @@ def fetch_preconsultations(numbers: set[str], cache: Path) -> dict[str, dict]:
     return have
 
 
+# ------------------------------------------------------- 2b. Final votes
+
+# National Council decisions (OData DecisionText) and Council of States decisions (OpenParlData `vote`).
+NR_DECISION = {"Ja": "yes", "Nein": "no", "Enthaltung": "abstain", "Hat nicht teilgenommen": "absent"}
+SR_DECISION = {"yes": "yes", "no": "no", "abstention": "abstain", "abstention_president": "president",
+               "absent": "absent", "excused": "excused"}
+
+
+def _odata_all(url: str) -> list[dict]:
+    rows = []
+    while url:
+        d = json.loads(http_get(url))["d"]
+        if isinstance(d, list):
+            return rows + d
+        rows += d["results"]
+        url = d.get("__next")
+    return rows
+
+
+def _odata_date(value: str | None) -> str | None:
+    ms = re.search(r"\d+", value or "")
+    return (datetime.datetime.fromtimestamp(int(ms.group()) / 1000, datetime.UTC).isoformat(timespec="seconds")
+            if ms else None)
+
+
+def _nr_decision(text: str) -> str:
+    if text.startswith("Entschuldigt"):
+        return "excused"
+    if "Präsident" in text:
+        return "president"
+    return NR_DECISION.get(text, text)
+
+
+def _final_votes_for(number: str) -> list[dict]:
+    """All final votes (both councils) on one business, with each member's decision by PersonNumber."""
+    flt = f"Language eq 'DE' and BusinessShortNumber eq '{number}'"
+    nr = [v for v in _odata_all(f"{ODATA}/Vote?" + urllib.parse.urlencode({
+              "$filter": flt, "$format": "json",
+              "$select": "ID,Subject,BillTitle,SessionName,MeaningYes,VoteEnd"}))
+          if (v.get("Subject") or "").strip() == "Schlussabstimmung"]
+    out = []
+    for v in sorted(nr, key=lambda v: _odata_date(v["VoteEnd"]) or ""):
+        rows = _odata_all(f"{ODATA}/Voting?" + urllib.parse.urlencode({
+            "$filter": f"Language eq 'DE' and IdVote eq {v['ID']}", "$format": "json",
+            "$select": "PersonNumber,DecisionText"}))
+        dec = {str(r["PersonNumber"]): _nr_decision(r["DecisionText"]) for r in rows}
+        out.append({"council": "NR", "id": str(v["ID"]), "date": _odata_date(v["VoteEnd"]),
+                    "session": v.get("SessionName"), "bill": v.get("BillTitle") or None,
+                    "meaning_yes": v.get("MeaningYes"), "decisions": dec})
+
+    # Council of States: OpenParlData. Its votings carry no bill title, so pair them with the National
+    # Council's final votes on the same business in chronological order (both councils hold final votes
+    # on the same day, bill by bill). If the counts differ, the bill stays unknown.
+    year = int(number[:2]) + (2000 if int(number[:2]) < 50 else 1900)
+    if year < 2010:  # Council of States per-member electronic votes are published from 2014 on
+        return out
+    aff = json.loads(http_get(f"{OPD}/affairs?" + urllib.parse.urlencode(
+        {"body_key": "CHE", "number": number, "limit": 1})))["data"]
+    if aff:
+        vts = json.loads(http_get(f"{OPD}/affairs/{aff[0]['id']}/votings?limit=500"))["data"]
+        sr = sorted((v for v in vts if str(v.get("external_id", "")).startswith("Council_2_")
+                     and ((v.get("title") or {}).get("de") or "").strip() == "Schlussabstimmung"),
+                    key=lambda v: v["date"])
+        nr_bills = [o["bill"] for o in out]
+        for k, v in enumerate(sr):
+            votes = json.loads(http_get(f"{OPD}/votes?" + urllib.parse.urlencode(
+                {"voting_id": v["id"], "limit": 100})))["data"]
+            dec = {str(x["external_id"]).rsplit("_", 1)[-1]: SR_DECISION.get(x["vote"], x["vote"]) for x in votes}
+            out.append({"council": "SR", "id": v["external_id"], "date": v["date"][:19],
+                        "session": None, "bill": nr_bills[k] if len(sr) == len(nr_bills) else None,
+                        "meaning_yes": (v.get("meaning_of_yes") or {}).get("de"), "decisions": dec})
+    return out
+
+
+def fetch_final_votes(numbers: set[str], cache: Path, workers: int = 12) -> dict[str, list[dict]]:
+    path = cache / "final_votes.json"
+    have: dict[str, list[dict]] = json.loads(path.read_text()) if path.exists() else {}
+    todo = sorted(n for n in numbers if n not in have)
+    print(f"[votes] final votes: {len(have)} businesses cached, {len(todo)} to fetch")
+    with concurrent.futures.ThreadPoolExecutor(workers) as ex:
+        futs = {ex.submit(_final_votes_for, n): n for n in todo}
+        for i, f in enumerate(concurrent.futures.as_completed(futs), 1):
+            try:
+                have[futs[f]] = f.result()
+            except Exception as e:  # keep going; a failed business is retried on the next run
+                print(f"  ! {futs[f]}: {e}", file=sys.stderr)
+            if i % 50 == 0:
+                print(f"  {i}/{len(todo)}")
+                path.write_text(json.dumps(have, ensure_ascii=False))
+    path.write_text(json.dumps(have, ensure_ascii=False))
+    return have
+
+
+def votes_for_act(abbr: str | None, title: str, votes: list[dict]) -> list[dict]:
+    """Keep the final votes on the bill(s) of a business that concern this act."""
+    def concerns(bill: str | None) -> bool:
+        if not bill:
+            return False
+        if abbr and re.search(r"\b" + re.escape(abbr) + r"\b", bill):
+            return True
+        # "Bundesgesetz vom 18. März 1994 über die Krankenversicherung (KVG)" -> "Bundesgesetz über die Krankenversicherung"
+        short = re.sub(r"\s+vom\s+\d{1,2}\.\s*\S+\s+\d{4}", "", title)
+        short = re.sub(r"\s*\([^)]*\)\s*$", "", short).strip()
+        return len(short.split()) > 2 and short.lower() in bill.lower()
+    hit = [v for v in votes if concerns(v["bill"])]
+    if hit:
+        # Council of States votes with an unknown bill can't be attributed safely.
+        return hit
+    # Otherwise the act was amended via another bill's annex: keep every final vote except on decrees
+    # about popular initiatives, which don't change statute law.
+    return [v for v in votes if not (v["bill"] or "").startswith("Bundesbeschluss über die Volksinitiative")]
+
+
 # ----------------------------------------------------------- 3. Lobbywatch
 
 def load_lobbywatch(cache: Path, refresh: bool) -> dict[str, list[dict]]:
@@ -206,6 +324,7 @@ def build_people(lw: dict[str, list[dict]]) -> tuple[dict, dict, dict]:
             "party": (partei.get(p.get("partei_id") or "") or {}).get("abkuerzung_de") or p.get("partei"),
             "canton": p.get("kanton"), "council": p.get("rat_de"),
             "lobbywatch_id": p["id"], "parlament_number": p.get("parlament_number"),
+            "person_number": p.get("parlament_biografie_id"),
             "interests": [], "badges": [],
         }
     for r in lw["interessenbindung"]:
@@ -266,8 +385,10 @@ def main() -> int:
     print(f"[join] {len(sr_biz)} active acts <- {len(numbers)} parliamentary businesses")
 
     pre = fetch_preconsultations(numbers, cache)
+    finals = fetch_final_votes(numbers, cache)
     lw = load_lobbywatch(cache, args.refresh)
     persons, committees, members = build_people(lw)
+    pnum2lw = {p["person_number"]: pid for pid, p in persons.items() if p.get("person_number")}
 
     acts = {}
     for sr, bs in sorted(sr_biz.items()):
@@ -275,9 +396,21 @@ def main() -> int:
         for b in bs:
             info = pre.get(b) or {}
             cs = info.get("committees", {})
+            fv = []
+            for v in votes_for_act(catalog[sr]["abbrs"].get("de"), catalog[sr]["titles"].get("de") or "",
+                                   finals.get(b, [])):
+                counts: dict[str, int] = {}
+                for d in v["decisions"].values():
+                    counts[d] = counts.get(d, 0) + 1
+                fv.append({k: v[k] for k in ("council", "id", "date", "bill", "meaning_yes")} | {
+                    "counts": counts,
+                    # Only sitting members tracked by Lobbywatch, keyed by Lobbywatch id.
+                    "decisions": {pnum2lw[n]: d for n, d in v["decisions"].items() if n in pnum2lw},
+                })
             businesses.append({
                 "number": b, "title": info.get("title"), "type": info.get("type"),
                 "committees": sorted(c["abbr"] for c in cs.values() if c["abbr"]),
+                "final_votes": fv,
                 "url": f"https://www.parlament.ch/de/ratsbetrieb/suche-curia-vista/geschaeft?AffairId="
                        f"{2000 + int(b[:2]) if int(b[:2]) < 50 else 1900 + int(b[:2])}{int(b[3:]):04d}",
             })
@@ -306,13 +439,16 @@ def main() -> int:
         "generated_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
         "license": "CC BY-SA 4.0 (derived from Lobbywatch.ch current data; see https://lobbywatch.ch/datenexport/)",
         "sources": {
-            "fedlex": FEDLEX, "parliament_odata": ODATA + "/Preconsultation",
+            "fedlex": FEDLEX, "parliament_odata": ODATA + "/Preconsultation, /Vote, /Voting",
+            "openparldata": OPD + "/votings, /votes (Council of States)",
             "lobbywatch": LW_EXPORT,
         },
         "caveats": [
             "Committee members and interests are the CURRENT ones, not those at the time a business was debated.",
             "Only acts amended or enacted via a business that Fedlex links to Curia Vista are covered (mostly ~2019+).",
             "A declared interest is a disclosed fact, not evidence of improper influence.",
+            "Final votes are shown only for members still in office. Council of States final votes are matched"
+            " to bills by order when a business has several bills.",
         ],
         "stats": {"acts": len(acts), "businesses": len(numbers), "persons": len(used)},
         "acts": acts,

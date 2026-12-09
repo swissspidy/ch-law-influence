@@ -32,6 +32,8 @@
   .match { background: var(--hl); color: var(--hl-fg); }
   ul.plain { margin:4px 0; padding-left: 18px; }
   label { font-size:.9rem; }
+  .v-yes { color: #15803d; font-weight: 600; } .v-no { color: var(--primary); font-weight: 600; }
+  @media (prefers-color-scheme: dark) { .v-yes { color: #4ade80; } }
 </style>
 </head>
 <body>
@@ -45,7 +47,8 @@
       <a href="https://ws.parlament.ch/odata.svc/">Parliament OData</a> (business ↔ committee),
       <a href="https://lobbywatch.ch">Lobbywatch.ch</a> (mandates, badges; CC BY-SA 4.0).
       A declared interest is a disclosed fact, not evidence of improper influence. Members and interests are today's, not
-      those at the time of the debate. <span id="gen"></span></p>
+      those at the time of the debate. Final votes come from Parliament OData (National Council) and
+      <a href="https://openparldata.ch">OpenParlData.ch</a> (Council of States). <span id="gen"></span></p>
   </header>
 
   <label for="q">Search an act by SR number, abbreviation or title</label>
@@ -85,6 +88,9 @@
       });
   });
 
+  const COUNCIL = { NR: 'National Council', SR: 'Council of States' };
+  const DECISION = { yes: 'Yes', no: 'No', abstain: 'Abstained', absent: 'Did not vote', excused: 'Excused', president: 'Presiding (no vote)' };
+  const tally = (c) => `${c.yes || 0} yes · ${c.no || 0} no · ${(c.abstain || 0) + (c.president || 0)} abstain`;
   const comp = (i) => i.compensation === 'amount' ? `CHF ${i.compensation_chf.toLocaleString('de-CH')} (${i.compensation_year})`
     : i.compensation ? `${i.compensation} (${i.compensation_year})` : '';
 
@@ -100,10 +106,18 @@
       el('h2', { text: 'Parliamentary businesses' }),
     );
     const bl = el('ul', { class: 'plain' });
-    a.businesses.forEach(b => bl.append(el('li', {},
-      el('a', { href: b.url, text: b.number }), ` ${b.title || '(no title)'} `,
-      ...b.committees.map(c => el('span', { class: 'pill', text: c })))));
+    a.businesses.forEach(b => {
+      const fv = el('ul', { class: 'plain muted' });
+      (b.final_votes || []).forEach(v => fv.append(el('li', { text:
+        `Final vote ${COUNCIL[v.council]} ${(v.date || '').slice(0, 10)}: ${tally(v.counts)}${v.bill ? ' — ' + v.bill : ''}` })));
+      bl.append(el('li', {},
+        el('a', { href: b.url, text: b.number }), ` ${b.title || '(no title)'} `,
+        ...b.committees.map(c => el('span', { class: 'pill', text: c })),
+        b.final_votes && b.final_votes.length ? fv : null));
+    });
     root.append(bl);
+    // Every final vote on this act, for the per-member tables below.
+    const finals = a.businesses.flatMap(b => (b.final_votes || []).map(v => ({ ...v, number: b.number, url: b.url })));
 
     a.committees.forEach(c => {
       root.append(el('h2', { text: `${c.abbr} — ${c.name}` }),
@@ -125,6 +139,18 @@
             el('td', { text: i.org || '' }), el('td', { text: [i.art, i.function].filter(Boolean).join(' / ') }),
             el('td', { text: [i.sector, i.lobby_group].filter(Boolean).join(' › ') }), el('td', { text: comp(i) }))));
           t.append(tb);
+          const mine = finals.filter(v => v.decisions[p.lobbywatch_id]);
+          const vt = el('table', {}, el('thead', {}, el('tr', {}, ...['Business', 'Bill', 'Council', 'Date', 'Vote'].map(h => el('th', { text: h })))));
+          const vb = el('tbody');
+          mine.forEach(v => {
+            const d = v.decisions[p.lobbywatch_id];
+            vb.append(el('tr', {}, el('td', {}, el('a', { href: v.url, text: v.number })), el('td', { text: v.bill || '' }),
+              el('td', { text: COUNCIL[v.council] }), el('td', { text: (v.date || '').slice(0, 10) }),
+              el('td', { class: d === 'yes' ? 'v-yes' : d === 'no' ? 'v-no' : '', text: DECISION[d] || d })));
+          });
+          vt.append(vb);
+          const nYes = mine.filter(v => v.decisions[p.lobbywatch_id] === 'yes').length;
+          const nNo = mine.filter(v => v.decisions[p.lobbywatch_id] === 'no').length;
           const badges = el('ul', { class: 'plain' });
           p.badges.forEach(b => badges.append(el('li', {},
             `${b.holder}${b.function ? ' (' + b.function + ')' : ''}${b.occupation ? ', ' + b.occupation : ''}`,
@@ -133,8 +159,12 @@
             el('summary', {}, el('strong', { text: p.name }), ` ${p.party || ''} · ${p.canton || ''} · ${p.council || ''} — `,
               el('span', { class: m.length ? 'pill match' : 'pill', text: `${m.length} in-sector` }),
               el('span', { class: 'pill', text: `${p.interests.length} mandates` }),
-              el('span', { class: 'pill', text: `${p.badges.length} badges` })),
-            el('div', {}, t, el('h3', { text: 'Access badges' }), p.badges.length ? badges : el('p', { class: 'muted', text: 'None declared.' }),
+              el('span', { class: 'pill', text: `${p.badges.length} badges` }),
+              mine.length ? el('span', { class: 'pill', text: `final votes: ${nYes} yes · ${nNo} no · ${mine.length - nYes - nNo} other` }) : null),
+            el('div', {}, t,
+              el('h3', { text: 'Final votes on this act' }),
+              mine.length ? vt : el('p', { class: 'muted', text: 'No final vote on record while in office (or not yet in parliament).' }),
+              el('h3', { text: 'Access badges' }), p.badges.length ? badges : el('p', { class: 'muted', text: 'None declared.' }),
               el('p', { class: 'muted' }, el('a', { href: `https://daten.lobbywatch.ch/de/parlamentarier/${p.lobbywatch_id}`, text: 'Profile on Lobbywatch.ch' })))));
         });
       };
