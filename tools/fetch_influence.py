@@ -152,9 +152,10 @@ def fetch_preconsultations(numbers: set[str], cache: Path) -> dict[str, dict]:
 # ------------------------------------------------------- 2b. Final votes
 
 # National Council decisions (OData DecisionText) and Council of States decisions (OpenParlData `vote`).
-NR_DECISION = {"Ja": "yes", "Nein": "no", "Enthaltung": "abstain", "Hat nicht teilgenommen": "absent"}
+NR_DECISION = {"Ja": "yes", "Nein": "no", "Enthaltung": "abstain", "Hat nicht teilgenommen": "absent",
+               "Demissioniert": "resigned"}
 SR_DECISION = {"yes": "yes", "no": "no", "abstention": "abstain", "abstention_president": "president",
-               "absent": "absent", "excused": "excused"}
+               "absent": "absent", "excused": "excused", "absent_excused": "excused"}
 
 
 def _odata_all(url: str) -> list[dict]:
@@ -400,12 +401,14 @@ def main() -> int:
             for v in votes_for_act(catalog[sr]["abbrs"].get("de"), catalog[sr]["titles"].get("de") or "",
                                    finals.get(b, [])):
                 counts: dict[str, int] = {}
-                for d in v["decisions"].values():
+                decisions = {n: (SR_DECISION if v["council"] == "SR" else NR_DECISION).get(d, d)
+                             for n, d in v["decisions"].items()}
+                for d in decisions.values():
                     counts[d] = counts.get(d, 0) + 1
                 fv.append({k: v[k] for k in ("council", "id", "date", "bill", "meaning_yes")} | {
                     "counts": counts,
                     # Only sitting members tracked by Lobbywatch, keyed by Lobbywatch id.
-                    "decisions": {pnum2lw[n]: d for n, d in v["decisions"].items() if n in pnum2lw},
+                    "decisions": {pnum2lw[n]: d for n, d in decisions.items() if n in pnum2lw},
                 })
             businesses.append({
                 "number": b, "title": info.get("title"), "type": info.get("type"),

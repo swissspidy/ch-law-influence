@@ -89,7 +89,7 @@
   });
 
   const COUNCIL = { NR: 'National Council', SR: 'Council of States' };
-  const DECISION = { yes: 'Yes', no: 'No', abstain: 'Abstained', absent: 'Did not vote', excused: 'Excused', president: 'Presiding (no vote)' };
+  const DECISION = { yes: 'Yes', no: 'No', abstain: 'Abstained', absent: 'Did not vote', excused: 'Excused', resigned: 'Resigned', president: 'Presiding (no vote)' };
   const tally = (c) => `${c.yes || 0} yes · ${c.no || 0} no · ${(c.abstain || 0) + (c.president || 0)} abstain`;
   const comp = (i) => i.compensation === 'amount' ? `CHF ${i.compensation_chf.toLocaleString('de-CH')} (${i.compensation_year})`
     : i.compensation ? `${i.compensation} (${i.compensation_year})` : '';
@@ -109,7 +109,7 @@
     a.businesses.forEach(b => {
       const fv = el('ul', { class: 'plain muted' });
       (b.final_votes || []).forEach(v => fv.append(el('li', { text:
-        `Final vote ${COUNCIL[v.council]} ${(v.date || '').slice(0, 10)}: ${tally(v.counts)}${v.bill ? ' — ' + v.bill : ''}` })));
+        `Final vote ${COUNCIL[v.council]} ${(v.date || '').slice(0, 10)}: ${tally(v.counts)}' — ' + (v.bill || 'bill title not published')}` })));
       bl.append(el('li', {},
         el('a', { href: b.url, text: b.number }), ` ${b.title || '(no title)'} `,
         ...b.committees.map(c => el('span', { class: 'pill', text: c })),
@@ -144,7 +144,7 @@
           const vb = el('tbody');
           mine.forEach(v => {
             const d = v.decisions[p.lobbywatch_id];
-            vb.append(el('tr', {}, el('td', {}, el('a', { href: v.url, text: v.number })), el('td', { text: v.bill || '' }),
+            vb.append(el('tr', {}, el('td', {}, el('a', { href: v.url, text: v.number })), el('td', { text: v.bill || '(title not published)' }),
               el('td', { text: COUNCIL[v.council] }), el('td', { text: (v.date || '').slice(0, 10) }),
               el('td', { class: d === 'yes' ? 'v-yes' : d === 'no' ? 'v-no' : '', text: DECISION[d] || d })));
           });
