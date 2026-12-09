@@ -208,9 +208,10 @@ def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict
 
     Only the start of each file is downloaded (HTTP range requests): the preamble precedes the body.
     """
-    path = cache / "fedlex_preambles.json"
+    # Keyed by XML URL, which names one consolidation, so a newer version of an act is always refetched.
+    path = cache / "fedlex_preambles_by_url.json"
     have: dict[str, str] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    todo = sorted(sr for sr in acts if sr not in have)
+    todo = sorted(sr for sr in acts if acts[sr] not in have)
     print(f"[fedlex] preambles: {len(have)} cached, {len(todo)} to fetch")
 
     def one(sr: str) -> tuple[str, str]:
@@ -246,7 +247,7 @@ def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict
         for n, fut in enumerate(concurrent.futures.as_completed(futs), 1):
             try:
                 sr, pre = fut.result()
-                have[sr] = pre
+                have[acts[sr]] = pre
             except Exception as e:  # noqa: BLE001
                 failed.append(str(e))
             if n % 200 == 0:
@@ -254,7 +255,7 @@ def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict
     path.write_text(json.dumps(have, ensure_ascii=False, indent=0), encoding="utf-8")
     if failed:
         raise SystemExit(f"[fedlex] {len(failed)} preamble downloads failed, e.g. {failed[0]}; rerun to retry")
-    return have
+    return {sr: have[url] for sr, url in acts.items()}
 
 
 # Laws many ordinances cite for procedure or organisation only. They are ignored as a basis when an act
@@ -541,8 +542,11 @@ def is_current(row: dict) -> bool:
     return not row.get("bis")
 
 
-def build_people(lw: dict[str, list[dict]]) -> tuple[dict, dict, dict]:
-    """Returns (persons, committees_by_parl_number, members_by_lw_committee)."""
+def build_people(lw: dict[str, list[dict]]) -> tuple[dict, dict, dict, dict]:
+    """Returns (persons, committees_by_parl_number, members_by_lw_committee, organisations).
+
+    Mandates refer to organisations by Lobbywatch id; the organisations table holds their name and sector.
+    """
     by_id = lambda t: {r["id"]: r for r in lw[t]}  # noqa: E731
     org, grp, br = by_id("organisation"), by_id("interessengruppe"), by_id("branche")
     kom, partei, person = by_id("kommission"), by_id("partei"), by_id("person")
@@ -554,17 +558,22 @@ def build_people(lw: dict[str, list[dict]]) -> tuple[dict, dict, dict]:
         if r.get("verguetung") is not None and (cur is None or r["jahr"] > cur[0]):
             pay[r["interessenbindung_id"]] = (r["jahr"], r["verguetung"])
 
+    orgs: dict[str, dict] = {}
+
     def org_info(oid: str) -> dict:
-        o = org.get(oid) or {}
-        g = grp.get(o.get("interessengruppe_id") or "") or {}
-        b = br.get(g.get("branche_id") or "") or {}
-        return {
-            "org": o.get("anzeige_name_de") or o.get("name_de") or o.get("name"),
-            "org_uid": o.get("uid"),
-            "lobby_group": g.get("name_de"),
-            "sector": b.get("name_de"),
-            "sector_committees": sorted({k for k in (b.get("kommission_id"), b.get("kommission2_id")) if k}),
-        }
+        if oid not in orgs:
+            o = org.get(oid) or {}
+            g = grp.get(o.get("interessengruppe_id") or "") or {}
+            b = br.get(g.get("branche_id") or "") or {}
+            orgs[oid] = {
+                "name": o.get("anzeige_name_de") or o.get("name_de") or o.get("name"),
+                "uid": o.get("uid"),
+                "lobby_group": g.get("name_de"),
+                "sector": b.get("name_de"),
+                # Lobbywatch committee ids of the committees that oversee this sector.
+                "sector_committees": sorted({k for k in (b.get("kommission_id"), b.get("kommission2_id")) if k}),
+            }
+        return {"org_id": oid}
 
     committees = {}
     for k in kom.values():
@@ -616,7 +625,7 @@ def build_people(lw: dict[str, list[dict]]) -> tuple[dict, dict, dict]:
     for r in lw["in_kommission"]:
         if is_current(r) and r["parlamentarier_id"] in persons:
             members.setdefault(r["kommission_id"], []).append(r["parlamentarier_id"])
-    return persons, committees, members
+    return persons, committees, members, orgs
 
 
 # ------------------------------------------------------------------ main
@@ -645,38 +654,42 @@ def main() -> int:
     finals = fetch_final_votes(numbers, cache)
     biz_ids = fetch_business_ids(numbers, cache)
     lw, lw_date = load_lobbywatch(cache, args.refresh)
-    persons, committees, members = build_people(lw)
+    persons, committees, members, orgs = build_people(lw)
     pnum2lw = {p["person_number"]: pid for pid, p in persons.items() if p.get("person_number")}
 
-    acts = {}
+    acts, biz_out = {}, {}
     for sr, bs in sorted(sr_biz.items()):
         businesses, comm_nums, comm_count = [], {}, {}
         for b in bs:
             info = pre.get(b) or {}
             cs = info.get("committees", {})
-            fv = []
-            for v in votes_for_act(catalog[sr]["abbr"], catalog[sr]["title"] or "",
-                                   finals.get(b, [])):
-                counts: dict[str, int] = {}
-                decisions = {n: (SR_DECISION if v["council"] == "SR" else NR_DECISION).get(d, d)
-                             for n, d in v["decisions"].items()}
-                for d in decisions.values():
-                    counts[d] = counts.get(d, 0) + 1
-                fv.append({k: v[k] for k in ("council", "id", "date", "bill", "meaning_yes", "attributed")} | {
-                    "counts": counts,
-                    # Only sitting members tracked by Lobbywatch, keyed by Lobbywatch id.
-                    "decisions": {pnum2lw[n]: d for n, d in decisions.items() if n in pnum2lw},
-                })
-            known = biz_ids.get(b)
-            businesses.append({
-                "number": b, "title": info.get("title") or (known or {}).get("title"), "type": info.get("type"),
-                "committees": sorted(c["abbr"] for c in cs.values() if c["abbr"]),
-                "final_votes": fv,
-                # Link only businesses Curia Vista knows; older ones (roughly pre-1993) have no record and
-                # the page would render empty.
-                "url": (f"https://www.parlament.ch/de/ratsbetrieb/suche-curia-vista/geschaeft?AffairId={known['id']}"
-                        if known else None),
-            })
+            if b not in biz_out:
+                fv = []
+                for v in finals.get(b, []):
+                    counts: dict[str, int] = {}
+                    decisions = {n: (SR_DECISION if v["council"] == "SR" else NR_DECISION).get(d, d)
+                                 for n, d in v["decisions"].items()}
+                    for d in decisions.values():
+                        counts[d] = counts.get(d, 0) + 1
+                    fv.append({k: v[k] for k in ("council", "id", "date", "bill", "meaning_yes")} | {
+                        "counts": counts,
+                        # Only sitting members tracked by Lobbywatch, keyed by Lobbywatch id.
+                        "decisions": {pnum2lw[n]: d for n, d in decisions.items() if n in pnum2lw},
+                    })
+                known = biz_ids.get(b)
+                biz_out[b] = {
+                    "title": info.get("title") or (known or {}).get("title"), "type": info.get("type"),
+                    "committees": sorted(c["abbr"] for c in cs.values() if c["abbr"]),
+                    "final_votes": fv,
+                    # Link only businesses Curia Vista knows; older ones (roughly pre-1993) have no record and
+                    # the page would render empty.
+                    "url": (f"https://www.parlament.ch/de/ratsbetrieb/suche-curia-vista/geschaeft?AffairId={known['id']}"
+                            if known else None),
+                }
+            # Which of the business's final votes concern this act, and whether that is certain.
+            businesses.append({"number": b, "votes": [
+                {"id": v["id"], "attributed": v["attributed"]}
+                for v in votes_for_act(catalog[sr]["abbr"], catalog[sr]["title"] or "", finals.get(b, []))]})
             for n, c in cs.items():
                 comm_nums[n] = max(comm_nums.get(n, ""), c.get("last") or "")
                 comm_count[n] = comm_count.get(n, 0) + 1
@@ -686,12 +699,7 @@ def main() -> int:
             c = committees.get(n)
             if not c:
                 continue  # subcommittees, joint/ad-hoc committees not tracked by Lobbywatch
-            mem = members.get(c["lw_id"], [])
-            matched = sum(
-                1 for pid in mem for i in persons[pid]["interests"] if c["lw_id"] in i["sector_committees"])
-            comms.append({**c, "parlament_committee_number": n, "businesses": comm_count[n],
-                          "last_preconsultation": last or None,
-                          "members": mem, "sector_matched_interests": matched})
+            comms.append({"number": n, "businesses": comm_count[n], "last_preconsultation": last or None})
         acts[sr] = {
             "sr": sr, "abbr": catalog[sr]["abbr"], "title": catalog[sr]["title"],
             "eli": catalog[sr]["eli"],
@@ -715,8 +723,8 @@ def main() -> int:
         comms, seen = [], set()
         for p in parents:
             for c in acts[p]["committees"]:
-                if c["parlament_committee_number"] not in seen:
-                    seen.add(c["parlament_committee_number"])
+                if c["number"] not in seen:
+                    seen.add(c["number"])
                     comms.append({**c, "via": p})
         acts[sr] = {
             "sr": sr, "abbr": catalog[sr]["abbr"], "title": catalog[sr]["title"], "eli": catalog[sr]["eli"],
@@ -729,7 +737,16 @@ def main() -> int:
         inherited += 1
     print(f"[join] {inherited} more acts linked through the laws they are based on")
 
-    used = {pid for a in acts.values() for c in a["committees"] for pid in c["members"]}
+    # Committees once, rather than copied into every act they handled.
+    comm_out = {}
+    for n in sorted({c["number"] for a in acts.values() for c in a["committees"]}):
+        c, mem = committees[n], members.get(committees[n]["lw_id"], [])
+        comm_out[n] = {**c, "members": mem, "sector_matched_interests": sum(
+            1 for pid in mem for i in persons[pid]["interests"]
+            if c["lw_id"] in orgs[i["org_id"]]["sector_committees"])}
+    on_committees = {pid for c in comm_out.values() for pid in c["members"]}
+    used_orgs = {i["org_id"] for p in persons.values() for i in p["interests"]} | {
+        m["org_id"] for p in persons.values() for b in p["badges"] for m in b["mandates"]}
     out = {
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "license": "CC BY-SA 4.0 (derived from Lobbywatch.ch current data; see https://lobbywatch.ch/datenexport/)",
@@ -747,9 +764,15 @@ def main() -> int:
             "Final votes are shown only for members still in office. Council of States final votes are matched"
             " to bills by order when a business has several bills.",
         ],
-        "stats": {"acts": len(acts), "acts_via_basis": inherited, "businesses": len(numbers), "persons": len(used)},
+        "stats": {"acts": len(acts), "acts_via_basis": inherited, "businesses": len(numbers),
+                  "persons": len(persons), "persons_on_committees": len(on_committees),
+                  "organisations": len(used_orgs)},
         "acts": acts,
-        "persons": {pid: persons[pid] for pid in sorted(used, key=int)},
+        "businesses": biz_out,
+        "committees": comm_out,
+        # Every sitting member, so that each has a page, not only those on a committee linked to an act.
+        "persons": {pid: persons[pid] for pid in sorted(persons, key=int)},
+        "organisations": {oid: orgs[oid] for oid in sorted(used_orgs, key=int)},
     }
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

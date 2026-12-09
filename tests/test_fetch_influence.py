@@ -104,19 +104,35 @@ def test_fetch_active_acts_status_and_dates(tmp_path):
 def test_committed_data_shape():
     data = json.loads((ROOT / "docs" / "data" / "influence.json").read_text(encoding="utf-8"))
     assert data["license"].startswith("CC BY-SA 4.0")
-    for act in data["acts"].values():
+    acts, biz, comms = data["acts"], data["businesses"], data["committees"]
+    persons, orgs = data["persons"], data["organisations"]
+    vote_ids = {v["id"] for b in biz.values() for v in b["final_votes"]}
+    for act in acts.values():
         assert act["fedlex_url"].startswith("https://www.fedlex.admin.ch/eli/")
         if "cites" in act:
             assert act["sr"] not in act["cites"] and act["cites"] != act["based_on"]
         for parent in act.get("based_on", []):
-            assert parent in data["acts"] and "based_on" not in data["acts"][parent]
+            assert parent in acts and "based_on" not in acts[parent]
             assert not act["businesses"]
         for b in act["businesses"]:
-            assert b["url"] is None or b["url"].startswith("https://www.parlament.ch/")
-            for v in b["final_votes"]:
-                assert v["council"] in ("NR", "SR") and isinstance(v["attributed"], bool)
-                assert set(v["decisions"].values()) <= {
-                    "yes", "no", "abstain", "absent", "excused", "resigned", "president"}
+            assert b["number"] in biz
+            assert all(v["id"] in vote_ids and isinstance(v["attributed"], bool) for v in b["votes"])
+        for c in act["committees"]:
+            assert c["number"] in comms and (c.get("via") is None or c["via"] in act["based_on"])
+    for b in biz.values():
+        assert b["url"] is None or b["url"].startswith("https://www.parlament.ch/")
+        for v in b["final_votes"]:
+            assert v["council"] in ("NR", "SR")
+            assert set(v["decisions"]) <= set(persons)
+            assert set(v["decisions"].values()) <= {
+                "yes", "no", "abstain", "absent", "excused", "resigned", "president"}
+    for c in comms.values():
+        assert set(c["members"]) <= set(persons)
+    # Every organisation a mandate or badge refers to is in the table, and nothing else.
+    refs = {i["org_id"] for p in persons.values() for i in p["interests"]} | {
+        m["org_id"] for p in persons.values() for b in p["badges"] for m in b["mandates"]}
+    assert refs == set(orgs)
+    assert data["stats"]["organisations"] == len(orgs) and data["stats"]["persons"] == len(persons)
 
 
 KVV_PREAMBLE = (
@@ -194,7 +210,11 @@ def test_fetch_preambles_retries_truncated_range(tmp_path, monkeypatch):
         body = no_pre if req.get_header("Range") == "bytes=0-65535" else no_pre + b"<body/>"
         return Resp(body, len(body))  # a 206 advertises the length of the part it sends
     monkeypatch.setattr(fi._filestore, "open", short_file)
-    assert fi.fetch_preambles({"2.0": url}, tmp_path)["2.0"] == ""
+    assert fi.fetch_preambles({"2.0": fi.FEDLEX_FILESTORE + "y.xml"}, tmp_path)["2.0"] == ""
+    # The cache is keyed by XML URL: a new consolidation of an act is fetched again.
+    assert fi.fetch_preambles({"1.0": url}, tmp_path) == {"1.0": "<preamble>p</preamble>"}
+    assert set(json.loads((tmp_path / "fedlex_preambles_by_url.json").read_text(encoding="utf-8"))) == {
+        url, fi.FEDLEX_FILESTORE + "y.xml"}
 
 
 def test_filestore_redirects_stay_on_fedlex():
