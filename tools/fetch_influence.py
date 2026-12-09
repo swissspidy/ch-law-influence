@@ -124,7 +124,9 @@ def fetch_act_businesses(cache: Path) -> dict[str, set[str]]:
 def fetch_preconsultations(numbers: set[str], cache: Path) -> dict[str, dict]:
     path = cache / "odata_preconsultation.json"
     have: dict[str, dict] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    todo = sorted(n for n in numbers if n not in have)
+    # Entries cached before "last" was recorded are fetched again.
+    todo = sorted(n for n in numbers if n not in have
+                  or any("last" not in c for c in have[n]["committees"].values()))
     print(f"[odata] preconsultations: {len(have)} cached, {len(todo)} to fetch")
     for i in range(0, len(todo), 15):
         chunk = todo[i:i + 15]
@@ -137,7 +139,7 @@ def fetch_preconsultations(numbers: set[str], cache: Path) -> dict[str, dict]:
         })
         rows = _odata_all(url)
         for n in chunk:
-            have.setdefault(n, {"title": None, "type": None, "committees": {}})
+            have[n] = {"title": None, "type": None, "committees": {}}
         for r in rows:
             b = have[r["BusinessShortNumber"]]
             b["title"] = r["BusinessTitle"]
@@ -146,9 +148,11 @@ def fetch_preconsultations(numbers: set[str], cache: Path) -> dict[str, dict]:
             date = (datetime.datetime.fromtimestamp(int(ms.group()) / 1000, datetime.timezone.utc)
                     .date().isoformat() if ms else None)
             c = b["committees"].setdefault(str(r["CommitteeNumber"]), {
-                "abbr": r["Abbreviation1"], "name": r["CommitteeName"], "first": date})
+                "abbr": r["Abbreviation1"], "name": r["CommitteeName"], "first": date, "last": date})
             if date and (not c["first"] or date < c["first"]):
                 c["first"] = date
+            if date and (not c["last"] or date > c["last"]):
+                c["last"] = date
         path.write_text(json.dumps(have, ensure_ascii=False, indent=0), encoding="utf-8")
     return have
 
@@ -299,16 +303,16 @@ def votes_for_act(abbr: str | None, title: str, votes: list[dict]) -> list[dict]
         return len(short.split()) > 2 and short.lower() in bill.lower()
     hit = [v for v in votes if concerns(v["bill"])]
     if hit:
-        # Council of States votes with an unknown bill can't be attributed safely.
         return [v | {"attributed": True} for v in hit]
     # Otherwise the act was amended via another bill's annex: keep every final vote except on decrees
     # about popular initiatives, which don't change statute law. That is only unambiguous when each
-    # council voted on a single bill; with several bills, the votes are about the business as a whole.
+    # council voted on a single bill whose title is known; with several bills, or a bill title the source
+    # doesn't publish, the votes are shown but not counted as votes on this act.
     rest = [v for v in votes if not (v["bill"] or "").startswith("Bundesbeschluss über die Volksinitiative")]
     per_council: dict[str, int] = {}
     for v in rest:
         per_council[v["council"]] = per_council.get(v["council"], 0) + 1
-    single = all(n == 1 for n in per_council.values())
+    single = all(n == 1 for n in per_council.values()) and all(v["bill"] for v in rest)
     return [v | {"attributed": single} for v in rest]
 
 
@@ -478,7 +482,7 @@ def main() -> int:
                         if known else None),
             })
             for n, c in cs.items():
-                comm_nums[n] = max(comm_nums.get(n, ""), c.get("first") or "")
+                comm_nums[n] = max(comm_nums.get(n, ""), c.get("last") or "")
                 comm_count[n] = comm_count.get(n, 0) + 1
         comms = []
         # Lead committees first: those that pre-consulted most of this act's businesses, then most recent.
