@@ -95,7 +95,7 @@ def fetch_act_businesses(cache: Path) -> dict[str, set[str]]:
     """eli/cc/... -> {business numbers} via amending and enacting AS acts."""
     path = cache / "fedlex_act_business.json"
     if path.exists():
-        return {k: set(v) for k, v in json.loads(path.read_text()).items()}
+        return {k: set(v) for k, v in json.loads(path.read_text(encoding="utf-8")).items()}
     prefix = "PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>\n"
     q_amend = prefix + """SELECT DISTINCT ?task ?pid WHERE {
       ?d jolux:parliamentDraftId ?pid ; jolux:hasResultingLegalResource ?oc .
@@ -115,7 +115,7 @@ def fetch_act_businesses(cache: Path) -> dict[str, set[str]]:
         b = norm_business(r["pid"])
         if b:
             out.setdefault(r["cc"], set()).add(b)
-    path.write_text(json.dumps({k: sorted(v) for k, v in out.items()}, indent=0))
+    path.write_text(json.dumps({k: sorted(v) for k, v in out.items()}, indent=0), encoding="utf-8")
     return out
 
 
@@ -123,7 +123,7 @@ def fetch_act_businesses(cache: Path) -> dict[str, set[str]]:
 
 def fetch_preconsultations(numbers: set[str], cache: Path) -> dict[str, dict]:
     path = cache / "odata_preconsultation.json"
-    have: dict[str, dict] = json.loads(path.read_text()) if path.exists() else {}
+    have: dict[str, dict] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     todo = sorted(n for n in numbers if n not in have)
     print(f"[odata] preconsultations: {len(have)} cached, {len(todo)} to fetch")
     for i in range(0, len(todo), 15):
@@ -135,7 +135,7 @@ def fetch_preconsultations(numbers: set[str], cache: Path) -> dict[str, dict]:
             "$select": "BusinessShortNumber,BusinessTitle,BusinessTypeAbbreviation,"
                        "CommitteeNumber,Abbreviation1,CommitteeName,PreconsultationDate",
         })
-        rows = json.loads(http_get(url))["d"]
+        rows = _odata_all(url)
         for n in chunk:
             have.setdefault(n, {"title": None, "type": None, "committees": {}})
         for r in rows:
@@ -143,20 +143,20 @@ def fetch_preconsultations(numbers: set[str], cache: Path) -> dict[str, dict]:
             b["title"] = r["BusinessTitle"]
             b["type"] = r["BusinessTypeAbbreviation"]
             ms = re.search(r"\d+", r["PreconsultationDate"] or "")
-            date = (datetime.datetime.fromtimestamp(int(ms.group()) / 1000, datetime.UTC)
+            date = (datetime.datetime.fromtimestamp(int(ms.group()) / 1000, datetime.timezone.utc)
                     .date().isoformat() if ms else None)
             c = b["committees"].setdefault(str(r["CommitteeNumber"]), {
                 "abbr": r["Abbreviation1"], "name": r["CommitteeName"], "first": date})
             if date and (not c["first"] or date < c["first"]):
                 c["first"] = date
-        path.write_text(json.dumps(have, ensure_ascii=False, indent=0))
+        path.write_text(json.dumps(have, ensure_ascii=False, indent=0), encoding="utf-8")
     return have
 
 
 def fetch_business_ids(numbers: set[str], cache: Path) -> dict[str, dict]:
     """Curia Vista business id and title per short number; absent when Curia Vista has no record."""
     path = cache / "odata_business.json"
-    have: dict[str, dict | None] = json.loads(path.read_text()) if path.exists() else {}
+    have: dict[str, dict | None] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     todo = sorted(n for n in numbers if n not in have)
     print(f"[odata] businesses: {len(have)} cached, {len(todo)} to fetch")
     for i in range(0, len(todo), 15):
@@ -168,7 +168,7 @@ def fetch_business_ids(numbers: set[str], cache: Path) -> dict[str, dict]:
             have[n] = None
         for r in rows:
             have[r["BusinessShortNumber"]] = {"id": r["ID"], "title": r["Title"]}
-        path.write_text(json.dumps(have, ensure_ascii=False))
+        path.write_text(json.dumps(have, ensure_ascii=False), encoding="utf-8")
     return {k: v for k, v in have.items() if v}
 
 
@@ -194,7 +194,7 @@ def _odata_all(url: str) -> list[dict]:
 
 def _odata_date(value: str | None) -> str | None:
     ms = re.search(r"\d+", value or "")
-    return (datetime.datetime.fromtimestamp(int(ms.group()) / 1000, datetime.UTC).isoformat(timespec="seconds")
+    return (datetime.datetime.fromtimestamp(int(ms.group()) / 1000, datetime.timezone.utc).isoformat(timespec="seconds")
             if ms else None)
 
 
@@ -242,22 +242,32 @@ def _final_votes_for(number: str) -> list[dict]:
         sr = sorted((v for v in vts if str(v.get("external_id", "")).startswith("Council_2_")
                      and is_final_vote((v.get("title") or {}).get("de"))),
                     key=lambda v: v["date"])
-        nr_bills = [o["bill"] for o in out]
-        for k, v in enumerate(sr):
+        # Pair within each day only: both councils hold their final votes on a bill the same day.
+        nr_by_day: dict[str, list] = {}
+        for o in out:
+            nr_by_day.setdefault((o["date"] or "")[:10], []).append(o["bill"])
+        sr_by_day: dict[str, list] = {}
+        for v in sr:
+            sr_by_day.setdefault(v["date"][:10], []).append(v)
+        for v in sr:
+            day = v["date"][:10]
+            same_day, nr_bills = sr_by_day[day], nr_by_day.get(day, [])
+            bill = nr_bills[same_day.index(v)] if len(same_day) == len(nr_bills) else None
             votes = json.loads(http_get(f"{OPD}/votes?" + urllib.parse.urlencode(
                 {"voting_id": v["id"], "limit": 100})))["data"]
             dec = {str(x["external_id"]).rsplit("_", 1)[-1]: SR_DECISION.get(x["vote"], x["vote"]) for x in votes}
             out.append({"council": "SR", "id": v["external_id"], "date": v["date"][:19],
-                        "session": None, "bill": nr_bills[k] if len(sr) == len(nr_bills) else None,
+                        "session": None, "bill": bill,
                         "meaning_yes": (v.get("meaning_of_yes") or {}).get("de"), "decisions": dec})
     return out
 
 
 def fetch_final_votes(numbers: set[str], cache: Path, workers: int = 12) -> dict[str, list[dict]]:
     path = cache / "final_votes.json"
-    have: dict[str, list[dict]] = json.loads(path.read_text()) if path.exists() else {}
+    have: dict[str, list[dict]] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     todo = sorted(n for n in numbers if n not in have)
     print(f"[votes] final votes: {len(have)} businesses cached, {len(todo)} to fetch")
+    failed: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(workers) as ex:
         futs = {ex.submit(_final_votes_for, n): n for n in todo}
         for i, f in enumerate(concurrent.futures.as_completed(futs), 1):
@@ -265,10 +275,14 @@ def fetch_final_votes(numbers: set[str], cache: Path, workers: int = 12) -> dict
                 have[futs[f]] = f.result()
             except Exception as e:  # keep going; a failed business is retried on the next run
                 print(f"  ! {futs[f]}: {e}", file=sys.stderr)
+                failed.append(futs[f])
             if i % 50 == 0:
                 print(f"  {i}/{len(todo)}")
-                path.write_text(json.dumps(have, ensure_ascii=False))
-    path.write_text(json.dumps(have, ensure_ascii=False))
+                path.write_text(json.dumps(have, ensure_ascii=False), encoding="utf-8")
+    path.write_text(json.dumps(have, ensure_ascii=False), encoding="utf-8")
+    if failed:
+        # Don't publish "no votes" for a business whose lookup failed; successes stay cached for the rerun.
+        raise SystemExit(f"[votes] {len(failed)} lookups failed (e.g. {', '.join(sorted(failed)[:5])}); rerun to retry")
     return have
 
 
@@ -300,20 +314,27 @@ def votes_for_act(abbr: str | None, title: str, votes: list[dict]) -> list[dict]
 
 # ----------------------------------------------------------- 3. Lobbywatch
 
-def load_lobbywatch(cache: Path, refresh: bool) -> dict[str, list[dict]]:
+LW_MAX_AGE_DAYS = 7  # Lobbywatch publishes weekly; never present an older export as current.
+
+
+def load_lobbywatch(cache: Path, refresh: bool) -> tuple[dict[str, list[dict]], str]:
+    """Returns the tables and the export's date (newest file timestamp in the archive)."""
     zpath = cache / "lobbywatch_export_flat.json.zip"
-    if refresh or not zpath.exists():
+    stale = zpath.exists() and (time.time() - zpath.stat().st_mtime) > LW_MAX_AGE_DAYS * 86400
+    if refresh or stale or not zpath.exists():
         print("[lobbywatch] downloading weekly export ...")
         zpath.write_bytes(http_get(LW_EXPORT, accept="application/zip", timeout=600))
     tables = {}
     with zipfile.ZipFile(zpath) as z:
         names = {Path(n).name: n for n in z.namelist()}
+        export_date = max(datetime.datetime(*i.date_time).date() for i in z.infolist()
+                          if Path(i.filename).name.startswith("flat_")).isoformat()
         for t in LW_TABLES:
             rows = json.loads(z.read(names[f"flat_{t}.json"]))
             # Normalise numeric ids/foreign keys to strings so joins don't depend on JSON typing.
             tables[t] = [{k: (str(v) if isinstance(v, int) and not isinstance(v, bool) else v)
                           for k, v in r.items()} for r in rows]
-    return tables
+    return tables, export_date
 
 
 def is_current(row: dict) -> bool:
@@ -412,7 +433,7 @@ def main() -> int:
         for f in cache.glob("*.json"):
             f.unlink()
 
-    catalog = json.loads((ROOT / "data" / "catalog.json").read_text())["active_by_sr"]
+    catalog = json.loads((ROOT / "data" / "catalog.json").read_text(encoding="utf-8"))["active_by_sr"]
     eli2sr = {v["eli"]: sr for sr, v in catalog.items()}
 
     act_biz = fetch_act_businesses(cache)
@@ -423,7 +444,7 @@ def main() -> int:
     pre = fetch_preconsultations(numbers, cache)
     finals = fetch_final_votes(numbers, cache)
     biz_ids = fetch_business_ids(numbers, cache)
-    lw = load_lobbywatch(cache, args.refresh)
+    lw, lw_date = load_lobbywatch(cache, args.refresh)
     persons, committees, members = build_people(lw)
     pnum2lw = {p["person_number"]: pid for pid, p in persons.items() if p.get("person_number")}
 
@@ -481,8 +502,9 @@ def main() -> int:
 
     used = {pid for a in acts.values() for c in a["committees"] for pid in c["members"]}
     out = {
-        "generated_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "license": "CC BY-SA 4.0 (derived from Lobbywatch.ch current data; see https://lobbywatch.ch/datenexport/)",
+        "lobbywatch_export_date": lw_date,
         "sources": {
             "fedlex": FEDLEX, "parliament_odata": ODATA + "/Preconsultation, /Vote, /Voting",
             "openparldata": OPD + "/votings, /votes (Council of States)",
@@ -499,7 +521,7 @@ def main() -> int:
         "acts": acts,
         "persons": {pid: persons[pid] for pid in sorted(used, key=int)},
     }
-    Path(args.out).write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+    Path(args.out).write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"[done] {args.out}: {out['stats']}")
     return 0
 
