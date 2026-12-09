@@ -6,7 +6,7 @@ For each Swiss federal act in force, this lists:
 - those committees' current members, with their declared mandates and the people they gave parliament access badges to,
 - and how each member voted in the final vote (*Schlussabstimmung*) on the act.
 
-**Site:** https://swissspidy.github.io/ch-law-influence/ (GitHub Pages from `docs/`)
+**Site:** https://swissspidy.github.io/ch-law-influence/ (deployed from `docs/` by [`pages.yml`](.github/workflows/pages.yml))
 
 This grew out of [lean-ch-law](https://github.com/swissspidy/lean-ch-law), a formal verification of Swiss federal law. It is a separate project because its goal, data licence and update cadence are different.
 
