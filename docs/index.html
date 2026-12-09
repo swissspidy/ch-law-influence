@@ -116,13 +116,14 @@
     );
     if (a.based_on) {
       // No business is linked to this act (mostly ordinances); its committees come from the law(s) its preamble cites.
-      const link = (p) => { const pa = data.acts[p]; return el('a', { href: `#${p}`, text: pa && pa.abbr ? `${pa.abbr} (SR ${p})` : `SR ${p}` }); };
+      const link = (p) => { const pa = data.acts[p]; return pa ? el('a', { href: `#${p}`, text: pa.abbr ? `${pa.abbr} (SR ${p})` : `SR ${p}` }) : el('span', { text: `SR ${p}` }); };
       const list = (xs, to) => xs.forEach((p, i) => to.append(i ? (i === xs.length - 1 ? ' and ' : ', ') : '', link(p)));
       const basis = el('p', {}, 'No parliamentary business is linked to this act directly. ');
-      if (a.based_on_via) {
+      if (a.cites) {
+        // Some cited acts are ordinances themselves: name what the preamble cites, then the laws reached.
         basis.append('Its preamble cites ');
-        list(a.based_on_via, basis);
-        basis.append(a.based_on_via.length > 1 ? ', which rest on ' : ', which rests on ');
+        list(a.cites, basis);
+        basis.append('. Following those back, it rests on ');
       } else {
         basis.append('Its preamble names it as based on ');
       }

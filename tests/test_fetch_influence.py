@@ -106,7 +106,8 @@ def test_committed_data_shape():
     assert data["license"].startswith("CC BY-SA 4.0")
     for act in data["acts"].values():
         assert act["fedlex_url"].startswith("https://www.fedlex.admin.ch/eli/")
-        assert all(o in data["acts"] and o != act["sr"] for o in act.get("based_on_via", []))
+        if "cites" in act:
+            assert act["sr"] not in act["cites"] and act["cites"] != act["based_on"]
         for parent in act.get("based_on", []):
             assert parent in data["acts"] and "based_on" not in data["acts"][parent]
             assert not act["businesses"]
@@ -158,6 +159,39 @@ def test_ordinance_parents():
     assert fi.ordinance_parents("832.112.31", bases, linked, depth=1) == []
     assert fi.ordinance_parents("172.211.21", bases, linked) == ["172.010"]
     assert fi.ordinance_parents("999.1", bases, linked) == []
-    assert fi.intermediate_bases("832.112.31", bases, linked) == ["832.102"]
-    assert fi.intermediate_bases("832.102", bases, linked) == []
-    assert fi.intermediate_bases("999.1", bases, linked) == []
+    assert fi.cited_bases("832.112.31", bases) == ["832.102"]
+    assert fi.cited_bases("832.102", bases) == ["830.1", "832.10"]
+    assert fi.cited_bases("172.211.21", bases) == ["172.010"]
+
+
+def test_fetch_preambles_retries_truncated_range(tmp_path, monkeypatch):
+    url = fi.FEDLEX_FILESTORE + "x.xml"
+    full = ("<akn>" + "ü" * 1000 + "<preamble>p</preamble><body>" + "x" * 70000).encode()[:65536]
+    calls = []
+
+    class Resp:
+        def __init__(self, body, length):
+            self.body, self.headers = body, {"Content-Length": str(length)}
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self, n):
+            return self.body[:n]
+
+    def urlopen(req, timeout):
+        calls.append(req.get_header("Range"))
+        # First answer is cut off mid-transfer; the retry delivers the whole range.
+        return Resp(full[:20] if len(calls) == 1 else full, len(full))
+
+    monkeypatch.setattr(fi.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(fi.time, "sleep", lambda s: None)
+    assert fi.fetch_preambles({"1.0": url}, tmp_path) == {"1.0": "<preamble>p</preamble>"}
+    assert calls == ["bytes=0-65535", "bytes=0-65535"]
+    # Multibyte text filling the whole range is not mistaken for the end of the file.
+    no_pre = ("<akn>" + "ü" * 40000).encode()[:65536]
+    def short_file(req, timeout):
+        body = no_pre if req.get_header("Range") == "bytes=0-65535" else no_pre + b"<body/>"
+        return Resp(body, len(body))  # a 206 advertises the length of the part it sends
+    monkeypatch.setattr(fi.urllib.request, "urlopen", short_file)
+    assert fi.fetch_preambles({"2.0": url}, tmp_path)["2.0"] == ""

@@ -32,6 +32,7 @@ import concurrent.futures
 import csv
 import datetime
 import io
+import http.client
 import json
 import re
 import sys
@@ -209,8 +210,11 @@ def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict
             for attempt in range(4):
                 try:
                     with urllib.request.urlopen(req, timeout=120) as r:
+                        expected = int(r.headers.get("Content-Length") or -1)
                         # Read no more than asked for, in case the server ignores the range.
                         raw = r.read(size)
+                    if 0 <= len(raw) < min(expected, size):  # connection closed early: retry, don't cache
+                        raise http.client.IncompleteRead(raw, min(expected, size) - len(raw))
                     break
                 except Exception:
                     if attempt == 3:
@@ -264,11 +268,10 @@ def ordinance_parents(sr: str, bases: dict[str, list[str]], linked: set[str], de
     return out
 
 
-def intermediate_bases(sr: str, bases: dict[str, list[str]], linked: set[str]) -> list[str]:
-    """The cited ordinances through which ordinance_parents() reached a law, if any."""
+def cited_bases(sr: str, bases: dict[str, list[str]]) -> list[str]:
+    """The bases ordinance_parents() starts from: those the preamble cites, generic ones only if alone."""
     cited = [b for b in bases.get(sr, []) if b != sr]
-    specific = [b for b in cited if b not in GENERIC_BASES]
-    return [b for b in specific or cited if b not in linked and ordinance_parents(b, bases, linked, 1)]
+    return [b for b in cited if b not in GENERIC_BASES] or cited
 
 
 def fetch_act_businesses(cache: Path) -> dict[str, set[str]]:
@@ -707,8 +710,9 @@ def main() -> int:
             "fedlex_url": catalog[sr]["eli"].replace("https://fedlex.data.admin.ch/eli/", "https://www.fedlex.admin.ch/eli/") + "/de",
             "businesses": [], "committees": comms, "based_on": parents,
         }
-        if through := intermediate_bases(sr, bases, linked):
-            acts[sr]["based_on_via"] = through
+        if (cites := cited_bases(sr, bases)) != parents:
+            # Reached partly through other ordinances (or some cited acts have no committees): say both.
+            acts[sr]["cites"] = cites
         inherited += 1
     print(f"[join] {inherited} more acts linked through the laws they are based on")
 
