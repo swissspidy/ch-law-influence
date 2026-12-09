@@ -102,7 +102,7 @@
     q.value = `${a.abbr || ''} ${a.sr}`.trim();
     root.append(
       el('h2', { text: `SR ${a.sr}${a.abbr ? ' · ' + a.abbr : ''}` }),
-      el('p', {}, el('a', { href: a.eli, text: a.title })),
+      el('p', {}, el('a', { href: a.fedlex_url, text: a.title })),
       el('h2', { text: 'Parliamentary businesses' }),
     );
     const bl = el('ul', { class: 'plain' });

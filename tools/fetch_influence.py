@@ -434,7 +434,10 @@ def main() -> int:
                           "members": mem, "sector_matched_interests": matched})
         acts[sr] = {
             "sr": sr, "abbr": catalog[sr]["abbrs"].get("de"), "title": catalog[sr]["titles"].get("de"),
-            "eli": catalog[sr]["eli"], "businesses": businesses, "committees": comms,
+            "eli": catalog[sr]["eli"],
+            # Human-facing page; the fedlex.data.admin.ch ELI URI is an RDF identifier, not a reader page.
+            "fedlex_url": catalog[sr]["eli"].replace("https://fedlex.data.admin.ch/eli/", "https://www.fedlex.admin.ch/eli/") + "/de",
+            "businesses": businesses, "committees": comms,
         }
 
     used = {pid for a in acts.values() for c in a["committees"] for pid in c["members"]}
