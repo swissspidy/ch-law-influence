@@ -113,8 +113,20 @@
     root.append(
       el('h2', { text: `SR ${a.sr}${a.abbr ? ' · ' + a.abbr : ''}` }),
       el('p', {}, el('a', { href: a.fedlex_url, text: a.title })),
-      el('h2', { text: 'Parliamentary businesses' }),
     );
+    if (a.based_on) {
+      // An ordinance: parliament didn't vote on it, but on the law(s) its preamble names as its basis.
+      const basis = el('p', {}, 'Parliament doesn\'t vote on this act. Its preamble names it as based on ');
+      a.based_on.forEach((p, i) => {
+        const pa = data.acts[p];
+        basis.append(i ? (i === a.based_on.length - 1 ? ' and ' : ', ') : '',
+          el('a', { href: `#${p}`, text: pa && pa.abbr ? `${pa.abbr} (SR ${p})` : `SR ${p}` }));
+      });
+      basis.append(`. The committees below are the ones that handled ${a.based_on.length > 1 ? 'those laws' : 'that law'}.`);
+      root.append(basis);
+    } else {
+      root.append(el('h2', { text: 'Parliamentary businesses' }));
+    }
     const bl = el('ul', { class: 'plain' });
     a.businesses.forEach(b => {
       const fv = el('ul', { class: 'plain muted' });
@@ -132,7 +144,7 @@
 
     a.committees.forEach(c => {
       root.append(el('h2', { text: `${c.abbr} — ${c.name}` }),
-        el('p', { class: 'muted', text: `Pre-consulted ${c.businesses} business(es) on this act, last ${c.last_preconsultation || 'n/a'}. ` +
+        el('p', { class: 'muted', text: `Pre-consulted ${c.businesses} business(es) on ${c.via ? 'SR ' + c.via : 'this act'}, last ${c.last_preconsultation || 'n/a'}. ` +
           `${c.members.length} current members; ${c.sector_matched_interests} mandates in sectors this committee oversees (highlighted).` }));
       const onlyMatch = el('input', { type: 'checkbox', id: `m-${c.abbr}` });
       root.append(el('label', { for: `m-${c.abbr}` }, onlyMatch, ' only show mandates in this committee\'s sectors'));

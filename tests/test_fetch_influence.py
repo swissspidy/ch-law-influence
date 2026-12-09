@@ -106,9 +106,54 @@ def test_committed_data_shape():
     assert data["license"].startswith("CC BY-SA 4.0")
     for act in data["acts"].values():
         assert act["fedlex_url"].startswith("https://www.fedlex.admin.ch/eli/")
+        for parent in act.get("based_on", []):
+            assert parent in data["acts"] and "based_on" not in data["acts"][parent]
+            assert not act["businesses"]
         for b in act["businesses"]:
             assert b["url"] is None or b["url"].startswith("https://www.parlament.ch/")
             for v in b["final_votes"]:
                 assert v["council"] in ("NR", "SR") and isinstance(v["attributed"], bool)
                 assert set(v["decisions"].values()) <= {
                     "yes", "no", "abstain", "absent", "excused", "resigned", "president"}
+
+
+KVV_PREAMBLE = (
+    '<preamble><p>Der Schweizerische Bundesrat,</p><p>gestützt auf Artikel 81 des Bundesgesetzes'
+    '<authorialNote><p><ref fedlex:rs="830.1" href="x">SR <b>830.1</b></ref></p></authorialNote> (ATSG),'
+    ' auf Artikel 96 des KVG<authorialNote><p><ref fedlex:rs="832.10">SR <b>832.10</b></ref></p></authorialNote>'
+    ' und auf Artikel 46a RVOG<authorialNote><p><ref fedlex:rs="172.010">SR <b>172.010</b></ref></p></authorialNote>,'
+    '</p></preamble>'
+)
+BEHIV_PREAMBLE = (
+    '<preamble><p>in Ausführung des Behindertengleichstellungsgesetzes vom 13. Dezember 2002'
+    '<authorialNote><p><ref href="https://fedlex.data.admin.ch/eli/cc/2003/667">SR 151.3</ref></p>'
+    '</authorialNote> (BehiG), verordnet:</p></preamble>'
+)
+
+
+def test_preamble_bases_both_markup_styles():
+    assert fi.preamble_bases(KVV_PREAMBLE) == ["830.1", "832.10", "172.010"]
+    assert fi.preamble_bases(BEHIV_PREAMBLE) == ["151.3"]
+    assert fi.preamble_bases("<preamble><p>verordnet:</p></preamble>") == []
+
+
+def test_extract_preamble():
+    assert fi.extract_preamble("<akn><preamble>x</preamble><body/>") == "<preamble>x</preamble>"
+    assert fi.extract_preamble("<akn><preamble>x ...") is None  # cut off: fetch more
+    assert fi.extract_preamble("<akn><body>no preamble") == ""
+    assert fi.extract_preamble("<akn><meta>") is None
+
+
+def test_ordinance_parents():
+    bases = {
+        "832.102": ["830.1", "832.10", "172.010"],  # KVV: generic RVOG dropped
+        "832.112.31": ["832.102"],                   # KLV rests on KVV (an ordinance)
+        "172.211.21": ["172.010"],                   # only a generic basis: kept
+        "999.1": ["999.0"],                          # basis without a parliamentary business
+    }
+    linked = {"830.1", "832.10", "172.010"}
+    assert fi.ordinance_parents("832.102", bases, linked) == ["830.1", "832.10"]
+    assert fi.ordinance_parents("832.112.31", bases, linked) == ["830.1", "832.10"]
+    assert fi.ordinance_parents("832.112.31", bases, linked, depth=1) == []
+    assert fi.ordinance_parents("172.211.21", bases, linked) == ["172.010"]
+    assert fi.ordinance_parents("999.1", bases, linked) == []

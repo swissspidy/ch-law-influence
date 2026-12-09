@@ -17,6 +17,7 @@ This grew out of [lean-ch-law](https://github.com/swissspidy/lean-ch-law), a for
 1. **[Fedlex SPARQL](https://fedlex.data.admin.ch/sparqlendpoint)**: acts in force in the Classified Compilation (SR). Each SR act (`eli/cc`) is traced back through the AS act (`eli/oc`) that enacted or amended it to the draft with `jolux:parliamentDraftId`, which is the Curia Vista business number (e.g. `21.063`).
    - This covers 826 acts from 755 businesses: about a quarter from 2019 on, most from 2000–2018, and some from the 1980s and 1990s.
    - Pre-1993 businesses have no Curia Vista record, so they are listed without a link.
+   - **Ordinances** never go through parliament. Each ordinance's preamble (*Ingress*, "gestützt auf Artikel 96 KVG") names the laws it rests on, so an ordinance inherits the committees of those laws. Only the start of each XML file is downloaded to read it. Procedural bases (Constitution, RVOG, VwVG, FHG, BPG) are ignored when a substantive law is cited too, and an ordinance resting on another ordinance follows it one step further. This adds about 1,650 acts and covers 2,035 of the 2,163 domestic acts in force.
 2. **[Parliament OData](https://ws.parlament.ch/odata.svc/)** (`Preconsultation`): which committees pre-consulted each business (e.g. `SGK-N`, `SGK-S`).
 3. **[Lobbywatch.ch](https://lobbywatch.ch/datenexport/) weekly export**:
    - the committees' current members,
