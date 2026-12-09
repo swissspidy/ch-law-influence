@@ -1,0 +1,3 @@
+# Download cache (Fedlex, Parliament, OpenParlData, Lobbywatch); rebuilt by tools/fetch_influence.py
+data/influence/
+__pycache__/

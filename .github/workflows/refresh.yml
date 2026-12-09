@@ -1,0 +1,46 @@
+name: Refresh data
+
+# Lobbywatch publishes a new export weekly; regenerate and commit the data if it changed.
+on:
+  schedule:
+    - cron: "23 4 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Regenerate
+        run: python tools/fetch_influence.py --refresh
+      - name: Test
+        run: python -m pip install pytest && python -m pytest -q tests
+      - name: Commit if changed
+        run: |
+          # generated_at changes on every run; commit only when the data itself changed.
+          cat > /tmp/changed.py <<'PY'
+          import json, subprocess, sys
+          old = json.loads(subprocess.check_output(["git", "show", "HEAD:docs/data/influence.json"]))
+          new = json.load(open("docs/data/influence.json", encoding="utf-8"))
+          old.pop("generated_at", None); new.pop("generated_at", None)
+          sys.exit(0 if old != new else 1)
+          PY
+          if ! python /tmp/changed.py; then
+            echo "No data change."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Refresh data ($(date -u +%F))" -- docs/data/influence.json
+          git push

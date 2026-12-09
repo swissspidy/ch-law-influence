@@ -4,7 +4,7 @@ to the declared interests and access-badge holders of those committees' members.
 
 Join chain (all public sources):
 
-  Fedlex SR act (eli/cc/...)                         data/catalog.json
+  Fedlex SR act (eli/cc/...), in force                     Fedlex SPARQL
     <- AS/RO/RU act (eli/oc/...) amending or enacting it      Fedlex SPARQL
     <- draft with jolux:parliamentDraftId ("21.063")          Fedlex SPARQL
     -> pre-consulting committees (SGK-N, WAK-S, ...)          Parliament OData (Preconsultation)
@@ -24,7 +24,7 @@ records are copyrighted and must not be redistributed. This script therefore kee
 only rows without an end date (`bis`), and the output inherits CC BY-SA 4.0.
 See https://lobbywatch.ch/datenexport/.
 
-Output: results/influence.json
+Output: docs/data/influence.json (served by GitHub Pages with docs/index.html)
 """
 
 import argparse
@@ -46,7 +46,7 @@ FEDLEX = "https://fedlex.data.admin.ch/sparqlendpoint"
 ODATA = "https://ws.parlament.ch/odata.svc"
 OPD = "https://api.openparldata.ch/v1"
 LW_EXPORT = "https://cms.lobbywatch.ch/sites/lobbywatch.ch/files/exports/lobbywatch_export_flat.json.zip"
-UA = "lean-ch-law/0.1 (+https://github.com/swissspidy/lean-ch-law)"
+UA = "ch-law-influence/0.1 (+https://github.com/swissspidy/ch-law-influence)"
 ELI = "https://fedlex.data.admin.ch/eli/"
 
 LW_TABLES = [
@@ -90,6 +90,47 @@ def norm_business(pid: str) -> str | None:
 
 
 # ---------------------------------------------------------------- 1. Fedlex
+
+def fetch_active_acts(cache: Path) -> dict[str, dict]:
+    """SR number -> {eli, title, abbr} for every act of the Classified Compilation in force today.
+
+    An act counts as in force when Fedlex marks it so, or, where it gives no status, when today lies
+    between its entry into force and its end date. Where several acts share an SR number, the one
+    with an explicit status and the latest entry into force wins.
+    """
+    path = cache / "fedlex_active_acts.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    q = """PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>
+PREFIX skos:<http://www.w3.org/2004/02/skos/core#>
+SELECT DISTINCT ?act ?sr ?status ?entry ?end ?title ?abbr WHERE {
+  ?act a jolux:ConsolidationAbstract ;
+       jolux:classifiedByTaxonomyEntry/skos:notation ?sr ;
+       jolux:isRealizedBy ?e .
+  OPTIONAL { ?act jolux:inForceStatus ?status }
+  FILTER(!BOUND(?status) || ?status = <https://fedlex.data.admin.ch/vocabulary/enforcement-status/0>)
+  OPTIONAL { ?act jolux:dateEntryInForce ?entry }
+  OPTIONAL { ?act jolux:dateNoLongerInForce ?end }
+  ?e jolux:language <http://publications.europa.eu/resource/authority/language/DEU> .
+  OPTIONAL { ?e jolux:title ?title }
+  OPTIONAL { ?e jolux:titleShort ?abbr }
+}"""
+    today = datetime.date.today().isoformat()
+    best: dict[str, tuple] = {}
+    print("[fedlex] acts in force ...")
+    for r in sparql_csv(q):
+        entry, end = r["entry"][:10], r["end"][:10]
+        if not r["status"] and (not entry or entry > today or (end and end < today)):
+            continue
+        sr = r["sr"].strip()
+        key = (bool(r["status"]), entry, r["act"])
+        if sr not in best or key > best[sr][0]:
+            best[sr] = (key, {"eli": r["act"], "title": (r["title"] or "").strip() or None,
+                              "abbr": (r["abbr"] or "").strip() or None})
+    out = {sr: v for sr, (_, v) in sorted(best.items())}
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=0), encoding="utf-8")
+    return out
+
 
 def fetch_act_businesses(cache: Path) -> dict[str, set[str]]:
     """eli/cc/... -> {business numbers} via amending and enacting AS acts."""
@@ -428,7 +469,7 @@ def build_people(lw: dict[str, list[dict]]) -> tuple[dict, dict, dict]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--refresh", action="store_true", help="ignore caches and refetch everything")
-    ap.add_argument("--out", default=str(ROOT / "results" / "influence.json"))
+    ap.add_argument("--out", default=str(ROOT / "docs" / "data" / "influence.json"))
     args = ap.parse_args()
 
     cache = ROOT / "data" / "influence"
@@ -437,7 +478,7 @@ def main() -> int:
         for f in cache.glob("*.json"):
             f.unlink()
 
-    catalog = json.loads((ROOT / "data" / "catalog.json").read_text(encoding="utf-8"))["active_by_sr"]
+    catalog = fetch_active_acts(cache)
     eli2sr = {v["eli"]: sr for sr, v in catalog.items()}
 
     act_biz = fetch_act_businesses(cache)
@@ -459,7 +500,7 @@ def main() -> int:
             info = pre.get(b) or {}
             cs = info.get("committees", {})
             fv = []
-            for v in votes_for_act(catalog[sr]["abbrs"].get("de"), catalog[sr]["titles"].get("de") or "",
+            for v in votes_for_act(catalog[sr]["abbr"], catalog[sr]["title"] or "",
                                    finals.get(b, [])):
                 counts: dict[str, int] = {}
                 decisions = {n: (SR_DECISION if v["council"] == "SR" else NR_DECISION).get(d, d)
@@ -497,7 +538,7 @@ def main() -> int:
                           "last_preconsultation": last or None,
                           "members": mem, "sector_matched_interests": matched})
         acts[sr] = {
-            "sr": sr, "abbr": catalog[sr]["abbrs"].get("de"), "title": catalog[sr]["titles"].get("de"),
+            "sr": sr, "abbr": catalog[sr]["abbr"], "title": catalog[sr]["title"],
             "eli": catalog[sr]["eli"],
             # Human-facing page; the fedlex.data.admin.ch ELI URI is an RDF identifier, not a reader page.
             "fedlex_url": catalog[sr]["eli"].replace("https://fedlex.data.admin.ch/eli/", "https://www.fedlex.admin.ch/eli/") + "/de",
@@ -525,6 +566,7 @@ def main() -> int:
         "acts": acts,
         "persons": {pid: persons[pid] for pid in sorted(used, key=int)},
     }
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"[done] {args.out}: {out['stats']}")
     return 0

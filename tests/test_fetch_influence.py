@@ -1,0 +1,114 @@
+"""Offline tests for the pure parts of tools/fetch_influence.py (no network)."""
+import json
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import fetch_influence as fi  # noqa: E402
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("21.063", "21.063"), ("1991.071", "91.071"), ("zu99.467", "99.467"), ("Zu01.401", "01.401"),
+    ("zu 08.473", "08.473"), ("00.073-1", "00.073"), ("13..045", "13.045"), ("00.000", None),
+    ("abc", None), ("", None),
+])
+def test_norm_business(raw, want):
+    assert fi.norm_business(raw) == want
+
+
+@pytest.mark.parametrize("subject, want", [
+    ("Schlussabstimmung", True), ("Vote final", True), ("Votazione finale", True),
+    ("Gesamtabstimmung", False), ("Ordnungsantrag vor der Schlussabstimmung", False), (None, False),
+])
+def test_is_final_vote(subject, want):
+    assert fi.is_final_vote(subject) is want
+
+
+@pytest.mark.parametrize("text, want", [
+    ("Ja", "yes"), ("Nein", "no"), ("Enthaltung", "abstain"), ("Hat nicht teilgenommen", "absent"),
+    ("Entschuldigt gem. Art. 57 Abs. 4", "excused"), ("Die Präsidentin stimmt nicht", "president"),
+    ("Demissioniert", "resigned"),
+])
+def test_nr_decision(text, want):
+    assert fi._nr_decision(text) == want
+
+
+def _vote(council, bill):
+    return {"council": council, "bill": bill}
+
+
+KVG = "Bundesgesetz vom 18. März 1994 über die Krankenversicherung (KVG)"
+
+
+def test_votes_for_act_matches_by_abbreviation_or_short_title():
+    votes = [_vote("NR", "Bundesgesetz über die Krankenversicherung (KVG) (Änderung)"),
+             _vote("NR", "Bundesgesetz über das Verwaltungsverfahren")]
+    got = fi.votes_for_act("KVG", KVG, votes)
+    assert [v["bill"] for v in got] == [votes[0]["bill"]] and got[0]["attributed"]
+    got = fi.votes_for_act(None, KVG, [_vote("SR", "Bundesgesetz über die Krankenversicherung. Änderung")])
+    assert got[0]["attributed"]
+
+
+def test_votes_for_act_single_bill_fallback():
+    # Amended through another act's annex: one bill per council, titles known -> attributed.
+    votes = [_vote("NR", "Bundesbeschluss über X"), _vote("SR", "Bundesbeschluss über X")]
+    assert all(v["attributed"] for v in fi.votes_for_act("KVG", KVG, votes))
+    # Several bills in a council -> shown, not attributed.
+    votes = [_vote("NR", "Bundesgesetz A"), _vote("NR", "Bundesgesetz B")]
+    assert not any(v["attributed"] for v in fi.votes_for_act("KVG", KVG, votes))
+    # Unknown bill title -> shown, not attributed.
+    assert not fi.votes_for_act("KVG", KVG, [_vote("SR", None)])[0]["attributed"]
+    # Popular-initiative decrees never change statute law and are dropped.
+    votes = [_vote("NR", "Bundesbeschluss über die Volksinitiative «Y»"), _vote("NR", "Bundesgesetz A")]
+    got = fi.votes_for_act("KVG", KVG, votes)
+    assert [v["bill"] for v in got] == ["Bundesgesetz A"] and got[0]["attributed"]
+
+
+def test_odata_all_follows_paging():
+    pages = {
+        "u1": {"d": {"results": [{"a": 1}], "__next": "u2"}},
+        "u2": {"d": {"results": [{"a": 2}]}},
+        "plain": {"d": [{"a": 3}]},
+    }
+    with mock.patch.object(fi, "http_get", side_effect=lambda u: json.dumps(pages[u]).encode()):
+        assert fi._odata_all("u1") == [{"a": 1}, {"a": 2}]
+        assert fi._odata_all("plain") == [{"a": 3}]
+
+
+def test_fetch_active_acts_status_and_dates(tmp_path):
+    E = "https://fedlex.data.admin.ch/eli/cc/"
+    s0 = "https://fedlex.data.admin.ch/vocabulary/enforcement-status/0"
+    rows = [
+        # explicit in-force status
+        {"act": E + "1", "sr": "101", "status": s0, "entry": "", "end": "", "title": "BV", "abbr": "BV"},
+        # no status, dates say in force
+        {"act": E + "2", "sr": "0.1", "status": "", "entry": "2000-01-01", "end": "", "title": "T", "abbr": ""},
+        # no status, ended
+        {"act": E + "3", "sr": "0.2", "status": "", "entry": "2000-01-01", "end": "2001-01-01", "title": "X", "abbr": ""},
+        # no status, not yet in force
+        {"act": E + "4", "sr": "0.3", "status": "", "entry": "2999-01-01", "end": "", "title": "Y", "abbr": ""},
+        # duplicate SR: explicit status wins over date-derived
+        {"act": E + "5", "sr": "0.1", "status": s0, "entry": "1990-01-01", "end": "", "title": "T2", "abbr": ""},
+    ]
+    with mock.patch.object(fi, "sparql_csv", return_value=rows):
+        got = fi.fetch_active_acts(tmp_path)
+    assert set(got) == {"101", "0.1"}
+    assert got["0.1"]["eli"] == E + "5" and got["0.1"]["abbr"] is None
+    assert json.loads((tmp_path / "fedlex_active_acts.json").read_text(encoding="utf-8")) == got
+
+
+def test_committed_data_shape():
+    data = json.loads((ROOT / "docs" / "data" / "influence.json").read_text(encoding="utf-8"))
+    assert data["license"].startswith("CC BY-SA 4.0")
+    for act in data["acts"].values():
+        assert act["fedlex_url"].startswith("https://www.fedlex.admin.ch/eli/")
+        for b in act["businesses"]:
+            assert b["url"] is None or b["url"].startswith("https://www.parlament.ch/")
+            for v in b["final_votes"]:
+                assert v["council"] in ("NR", "SR") and isinstance(v["attributed"], bool)
+                assert set(v["decisions"].values()) <= {
+                    "yes", "no", "abstain", "absent", "excused", "resigned", "president"}

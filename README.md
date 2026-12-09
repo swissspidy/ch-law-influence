@@ -1,0 +1,52 @@
+# Who oversees this law?
+
+For each Swiss federal act in force, this lists:
+- the parliamentary businesses that enacted or amended it,
+- the committees that pre-consulted those businesses,
+- those committees' current members, with their declared mandates and the people they gave parliament access badges to,
+- and how each member voted in the final vote (*Schlussabstimmung*) on the act.
+
+**Site:** https://swissspidy.github.io/ch-law-influence/ (GitHub Pages from `docs/`)
+
+This grew out of [lean-ch-law](https://github.com/swissspidy/lean-ch-law), a formal verification of Swiss federal law. It is a separate project because its goal, data licence and update cadence are different.
+
+## How the data is joined
+
+[`tools/fetch_influence.py`](tools/fetch_influence.py) builds [`docs/data/influence.json`](docs/data/influence.json) from public sources:
+
+1. **[Fedlex SPARQL](https://fedlex.data.admin.ch/sparqlendpoint)**: acts in force in the Classified Compilation (SR). Each SR act (`eli/cc`) is traced back through the AS act (`eli/oc`) that enacted or amended it to the draft with `jolux:parliamentDraftId`, which is the Curia Vista business number (e.g. `21.063`).
+   - This covers 826 acts from 755 businesses: about a quarter from 2019 on, most from 2000–2018, and some from the 1980s and 1990s.
+   - Pre-1993 businesses have no Curia Vista record, so they are listed without a link.
+2. **[Parliament OData](https://ws.parlament.ch/odata.svc/)** (`Preconsultation`): which committees pre-consulted each business (e.g. `SGK-N`, `SGK-S`).
+3. **[Lobbywatch.ch](https://lobbywatch.ch/datenexport/) weekly export**:
+   - the committees' current members,
+   - their declared mandates, marked paid or unpaid, with the amount where it is known,
+   - the people they gave access badges to, and those people's own mandates.
+
+   A mandate is highlighted when Lobbywatch files the organisation under a sector that the committee oversees.
+4. **Final votes** per member on each business's bill(s) for the act:
+   - National Council: Parliament OData (`Vote`/`Voting`).
+   - Council of States: [OpenParlData.ch](https://openparldata.ch) (`votings`/`votes`), from 2010 on.
+
+   A vote is counted against an act when the bill names the act, or when each council voted on a single bill with a known title. Other votes are shown, marked `*`, but not counted.
+
+```bash
+python3 tools/fetch_influence.py            # uses the cache in data/influence/
+python3 tools/fetch_influence.py --refresh  # refetch everything
+python3 -m pytest -q tests                  # offline tests
+```
+
+Only the Python standard library is needed (pytest for the tests). A workflow regenerates the data every week, after Lobbywatch publishes its export, and commits it when something changed.
+
+## Caveats
+
+- Members and interests are the **current** ones, not those at the time a business was debated.
+- A declared interest is a disclosed fact, not evidence of improper influence.
+- Final votes are shown only for members still in office.
+- Where a business has several bills, Council of States final votes are matched to bills by their order within the same day.
+
+## Licence
+
+- **Code:** Apache-2.0 (see [`LICENSE`](LICENSE)).
+- **Data** (`docs/data/influence.json`): derived from Lobbywatch's *current* data and licensed **[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)**. Lobbywatch's historised records are copyrighted, so the script drops every row with an end date.
+- Fedlex and Parliament data are public open government data.
