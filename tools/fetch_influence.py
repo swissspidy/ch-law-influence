@@ -31,12 +31,13 @@ import argparse
 import concurrent.futures
 import csv
 import datetime
-import io
 import http.client
+import io
 import json
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -191,6 +192,17 @@ def preamble_bases(preamble: str) -> list[str]:
 FEDLEX_FILESTORE = "https://fedlex.data.admin.ch/filestore/"
 
 
+class _FilestoreRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only within the Fedlex filestore."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith(FEDLEX_FILESTORE):
+            raise urllib.error.HTTPError(newurl, code, f"redirect outside the Fedlex filestore: {newurl}", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_filestore = urllib.request.build_opener(_FilestoreRedirects)
+
+
 def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict[str, str]:
     """SR -> preamble markup, for acts given as SR -> XML URL.
 
@@ -209,7 +221,7 @@ def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Range": f"bytes=0-{size - 1}"})
             for attempt in range(4):
                 try:
-                    with urllib.request.urlopen(req, timeout=120) as r:
+                    with _filestore.open(req, timeout=120) as r:
                         expected = int(r.headers.get("Content-Length") or -1)
                         # Read no more than asked for, in case the server ignores the range.
                         raw = r.read(size)
@@ -225,7 +237,8 @@ def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict
                 return sr, pre
             if len(raw) < size:  # bytes, not characters: the whole file was read
                 return sr, ""
-        return sr, ""
+        # Still no end of preamble or start of body after the largest range: don't cache that as "none".
+        raise ValueError(f"{sr}: preamble not found within {size} bytes")
 
     failed: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(workers) as ex:

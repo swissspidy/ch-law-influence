@@ -184,7 +184,7 @@ def test_fetch_preambles_retries_truncated_range(tmp_path, monkeypatch):
         # First answer is cut off mid-transfer; the retry delivers the whole range.
         return Resp(full[:20] if len(calls) == 1 else full, len(full))
 
-    monkeypatch.setattr(fi.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(fi._filestore, "open", urlopen)
     monkeypatch.setattr(fi.time, "sleep", lambda s: None)
     assert fi.fetch_preambles({"1.0": url}, tmp_path) == {"1.0": "<preamble>p</preamble>"}
     assert calls == ["bytes=0-65535", "bytes=0-65535"]
@@ -193,5 +193,13 @@ def test_fetch_preambles_retries_truncated_range(tmp_path, monkeypatch):
     def short_file(req, timeout):
         body = no_pre if req.get_header("Range") == "bytes=0-65535" else no_pre + b"<body/>"
         return Resp(body, len(body))  # a 206 advertises the length of the part it sends
-    monkeypatch.setattr(fi.urllib.request, "urlopen", short_file)
+    monkeypatch.setattr(fi._filestore, "open", short_file)
     assert fi.fetch_preambles({"2.0": url}, tmp_path)["2.0"] == ""
+
+
+def test_filestore_redirects_stay_on_fedlex():
+    h = fi._FilestoreRedirects()
+    req = fi.urllib.request.Request(fi.FEDLEX_FILESTORE + "a.xml")
+    assert h.redirect_request(req, None, 302, "", {}, fi.FEDLEX_FILESTORE + "b.xml").full_url.endswith("b.xml")
+    with pytest.raises(fi.urllib.error.HTTPError):
+        h.redirect_request(req, None, 302, "", {}, "https://example.org/b.xml")
