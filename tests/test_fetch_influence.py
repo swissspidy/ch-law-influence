@@ -106,6 +106,7 @@ def test_committed_data_shape():
     assert data["license"].startswith("CC BY-SA 4.0")
     for act in data["acts"].values():
         assert act["fedlex_url"].startswith("https://www.fedlex.admin.ch/eli/")
+        assert all(o in data["acts"] and o != act["sr"] for o in act.get("based_on_via", []))
         for parent in act.get("based_on", []):
             assert parent in data["acts"] and "based_on" not in data["acts"][parent]
             assert not act["businesses"]
@@ -157,3 +158,6 @@ def test_ordinance_parents():
     assert fi.ordinance_parents("832.112.31", bases, linked, depth=1) == []
     assert fi.ordinance_parents("172.211.21", bases, linked) == ["172.010"]
     assert fi.ordinance_parents("999.1", bases, linked) == []
+    assert fi.intermediate_bases("832.112.31", bases, linked) == ["832.102"]
+    assert fi.intermediate_bases("832.102", bases, linked) == []
+    assert fi.intermediate_bases("999.1", bases, linked) == []

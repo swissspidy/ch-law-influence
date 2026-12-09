@@ -115,13 +115,18 @@
       el('p', {}, el('a', { href: a.fedlex_url, text: a.title })),
     );
     if (a.based_on) {
-      // An ordinance: parliament didn't vote on it, but on the law(s) its preamble names as its basis.
-      const basis = el('p', {}, 'Parliament doesn\'t vote on this act. Its preamble names it as based on ');
-      a.based_on.forEach((p, i) => {
-        const pa = data.acts[p];
-        basis.append(i ? (i === a.based_on.length - 1 ? ' and ' : ', ') : '',
-          el('a', { href: `#${p}`, text: pa && pa.abbr ? `${pa.abbr} (SR ${p})` : `SR ${p}` }));
-      });
+      // No business is linked to this act (mostly ordinances); its committees come from the law(s) its preamble cites.
+      const link = (p) => { const pa = data.acts[p]; return el('a', { href: `#${p}`, text: pa && pa.abbr ? `${pa.abbr} (SR ${p})` : `SR ${p}` }); };
+      const list = (xs, to) => xs.forEach((p, i) => to.append(i ? (i === xs.length - 1 ? ' and ' : ', ') : '', link(p)));
+      const basis = el('p', {}, 'No parliamentary business is linked to this act directly. ');
+      if (a.based_on_via) {
+        basis.append('Its preamble cites ');
+        list(a.based_on_via, basis);
+        basis.append(a.based_on_via.length > 1 ? ', which rest on ' : ', which rests on ');
+      } else {
+        basis.append('Its preamble names it as based on ');
+      }
+      list(a.based_on, basis);
       basis.append(`. The committees below are the ones that handled ${a.based_on.length > 1 ? 'those laws' : 'that law'}.`);
       root.append(basis);
     } else {

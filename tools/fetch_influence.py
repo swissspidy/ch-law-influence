@@ -187,6 +187,9 @@ def preamble_bases(preamble: str) -> list[str]:
     return out
 
 
+FEDLEX_FILESTORE = "https://fedlex.data.admin.ch/filestore/"
+
+
 def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict[str, str]:
     """SR -> preamble markup, for acts given as SR -> XML URL.
 
@@ -198,21 +201,25 @@ def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict
     print(f"[fedlex] preambles: {len(have)} cached, {len(todo)} to fetch")
 
     def one(sr: str) -> tuple[str, str]:
+        url = acts[sr]
+        if not url.startswith(FEDLEX_FILESTORE):
+            raise ValueError(f"{sr}: unexpected XML location {url}")
         for size in (65536, 524288, 4194304):
-            req = urllib.request.Request(acts[sr], headers={"User-Agent": UA, "Range": f"bytes=0-{size - 1}"})
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Range": f"bytes=0-{size - 1}"})
             for attempt in range(4):
                 try:
                     with urllib.request.urlopen(req, timeout=120) as r:
-                        head = r.read().decode("utf-8", errors="replace")
+                        # Read no more than asked for, in case the server ignores the range.
+                        raw = r.read(size)
                     break
                 except Exception:
                     if attempt == 3:
                         raise
                     time.sleep(2 ** attempt)
-            pre = extract_preamble(head)
+            pre = extract_preamble(raw.decode("utf-8", errors="replace"))
             if pre is not None:
                 return sr, pre
-            if len(head) < size:
+            if len(raw) < size:  # bytes, not characters: the whole file was read
                 return sr, ""
         return sr, ""
 
@@ -255,6 +262,13 @@ def ordinance_parents(sr: str, bases: dict[str, list[str]], linked: set[str], de
             if f not in out:
                 out.append(f)
     return out
+
+
+def intermediate_bases(sr: str, bases: dict[str, list[str]], linked: set[str]) -> list[str]:
+    """The cited ordinances through which ordinance_parents() reached a law, if any."""
+    cited = [b for b in bases.get(sr, []) if b != sr]
+    specific = [b for b in cited if b not in GENERIC_BASES]
+    return [b for b in specific or cited if b not in linked and ordinance_parents(b, bases, linked, 1)]
 
 
 def fetch_act_businesses(cache: Path) -> dict[str, set[str]]:
@@ -693,6 +707,8 @@ def main() -> int:
             "fedlex_url": catalog[sr]["eli"].replace("https://fedlex.data.admin.ch/eli/", "https://www.fedlex.admin.ch/eli/") + "/de",
             "businesses": [], "committees": comms, "based_on": parents,
         }
+        if through := intermediate_bases(sr, bases, linked):
+            acts[sr]["based_on_via"] = through
         inherited += 1
     print(f"[join] {inherited} more acts linked through the laws they are based on")
 
