@@ -14,7 +14,7 @@
   const view = $('#view');
   let data;
   try {
-    data = await (await fetch('data/influence.json')).json();
+    data = await (await fetch('data/influence.json?v=2')).json();
   } catch (e) {
     view.replaceChildren(el('p', { text: `Could not load the data (${e.message}).` }));
     return;
@@ -221,7 +221,7 @@
     const deps = (dependents[sr] || []).sort((x, y) => x.localeCompare(y, 'de', { numeric: true }));
     if (deps.length) {
       out.push(el('details', {}, el('summary', {}, el('strong', { text: `${plural(deps.length, 'act')} based on this one` }),
-        el('span', { class: 'muted', text: ' (ordinances whose preamble leads here; they share the committees below)' })),
+        el('span', { class: 'muted', text: ' (acts whose preamble leads here; they share the committees below)' })),
         el('div', {}, more(deps, 30, (d) => el('li', {}, lawLink(d), ` ${A[d].title}`)))));
     }
     if (a.businesses.length) {
