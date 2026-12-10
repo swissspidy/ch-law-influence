@@ -135,6 +135,74 @@ SELECT DISTINCT ?act ?sr ?status ?entry ?end ?title ?abbr WHERE {
     return out
 
 
+def doc_number(doc: str) -> int:
+    return int((re.search(r"/doc_(\d+)$", doc) or [0, 0])[1])
+
+
+def filestore_pdf(doc: str) -> str:
+    """German PDF of a Fedlex document, e.g. .../eli/dl/proj/2022/51/cons_1/doc_7."""
+    path = doc.removeprefix("https://fedlex.data.admin.ch/")
+    return (f"https://www.fedlex.admin.ch/filestore/fedlex.data.admin.ch/{path}/de/pdf-a/"
+            f"fedlex-data-admin-ch-{path.replace('/', '-')}-de-pdf-a.pdf")
+
+
+def consultation_page(cid: str, start: str | None, end: str | None, today: str) -> str | None:
+    """Fedlex lists consultations by phase (and opening year); the fragment names the one meant.
+
+    Announced consultations that never opened drop off the planned list after a while: no page then."""
+    base, iri = "https://www.fedlex.admin.ch/de/consultation-procedures", f"https://fedlex.data.admin.ch/eli/dl/{cid}"
+    if not start or start > today:
+        return f"{base}/foreseen#{iri}" if int(cid.split("/")[1]) >= int(today[:4]) - 1 else None
+    # Listed under the year the consultation opened, which can differ from the year in its id.
+    return f"{base}/{'ongoing' if end and end >= today else 'ended'}/{start[:4]}#{iri}"
+
+
+def fetch_consultations(cache: Path, refresh: bool) -> dict[str, dict]:
+    """Public consultations (Vernehmlassungen) by id, with the acts in force each would change (eli/cc/...)."""
+    path = cache / "fedlex_consultations.json"
+    stale = path.exists() and (time.time() - path.stat().st_mtime) > LW_MAX_AGE_DAYS * 86400
+    if path.exists() and not (refresh or stale):
+        return json.loads(path.read_text(encoding="utf-8"))
+    q = """PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>
+PREFIX skos:<http://www.w3.org/2004/02/skos/core#>
+SELECT ?c ?id ?title ?imp ?start ?end ?by WHERE {
+  ?c a jolux:Consultation ; jolux:eventId ?id ; jolux:foreseenImpactToLegalResource ?imp .
+  OPTIONAL { ?c jolux:eventTitle ?title FILTER(LANG(?title) = "de") }
+  OPTIONAL { ?c jolux:hasSubTask ?ph . ?ph a jolux:ConsultationPhase ; jolux:eventStartDate ?start ; jolux:eventEndDate ?end .
+             OPTIONAL { ?ph jolux:institutionInChargeOfTheEvent/skos:prefLabel ?by FILTER(LANG(?by) = "de") } }
+}"""
+    print("[fedlex] consultations ...")
+    out: dict[str, dict] = {}
+    for r in sparql_csv(q):
+        c = out.setdefault(r["id"], {"title": r.get("title") or None, "start": (r.get("start") or "")[:10] or None,
+                                     "end": (r.get("end") or "")[:10] or None, "by": r.get("by") or None,
+                                     "acts": []})
+        if r["imp"] not in c["acts"]:
+            c["acts"].append(r["imp"])
+    # The documents that say who took part: the addressee list (who was invited), the submissions and the
+    # result report (which lists who answered). Older result reports are titled just "Bericht".
+    q = """PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>
+SELECT ?id ?type ?doc ?title WHERE {
+  ?c a jolux:Consultation ; jolux:eventId ?id ; jolux:hasSubTask ?t .
+  ?t a ?type ; jolux:opinionHasDraftRelatedDocument ?doc .
+  ?doc jolux:isRealizedBy ?e .
+  ?e jolux:language <http://publications.europa.eu/resource/authority/language/DEU> ; jolux:title ?title .
+  FILTER(?type IN (jolux:ConsultationPhase, jolux:PositionStatementPublication, jolux:ResultOfAConsultationPublication))
+}"""
+    kinds = {"ConsultationPhase": "addressees", "PositionStatementPublication": "submissions",
+             "ResultOfAConsultationPublication": "result"}
+    for r in sorted(sparql_csv(q), key=lambda r: doc_number(r["doc"])):
+        c, kind = out.get(r["id"]), kinds[r["type"].rsplit("#", 1)[1]]
+        if c is None or (kind == "addressees" and r["title"] != "Adressatenliste"):
+            continue
+        if kind == "result" and not re.match(r"(Ergebnis)?[Bb]ericht", r["title"]):
+            continue
+        c.setdefault("docs", {}).setdefault(kind, filestore_pdf(r["doc"]))
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=0), encoding="utf-8")
+    print(f"[fedlex] consultations: {len(out)} with an act they would change")
+    return out
+
+
 def fetch_xml_urls(cache: Path) -> dict[str, str]:
     """eli/cc/... -> URL of the German XML of the consolidation that applies today (domestic acts)."""
     path = cache / "fedlex_xml_urls.json"
@@ -838,6 +906,20 @@ def main() -> int:
         inherited += 1
     print(f"[join] {inherited} more acts linked through the laws they are based on")
 
+    # Public consultations on changes to each act: who was asked, and who answered, is in the documents
+    # on each consultation's Fedlex page (addressee list, submissions, result report).
+    eli2act = {a["eli"]: sr for sr, a in acts.items()}
+    cons_out = {}
+    for cid, c in sorted(fetch_consultations(cache, args.refresh).items(), key=lambda kv: kv[1]["start"] or ""):
+        hits = sorted({eli2act[e] for e in c["acts"] if e in eli2act})
+        if hits:
+            cons_out[cid] = {k: c[k] for k in ("title", "start", "end", "by")} | {
+                "url": consultation_page(cid, c["start"], c["end"], datetime.date.today().isoformat()),
+                **({"docs": c["docs"]} if c.get("docs") else {})}
+            for sr in hits:
+                acts[sr].setdefault("consultations", []).append(cid)
+    print(f"[join] {len(cons_out)} consultations on {sum(1 for a in acts.values() if 'consultations' in a)} acts")
+
     # Publish only the final votes some act points to; the rest concern bills outside this dataset.
     used_votes = {v["id"] for a in acts.values() for b in a["businesses"] for v in b["votes"]}
     for b in biz_out.values():
@@ -881,7 +963,7 @@ def main() -> int:
         ],
         "stats": {"acts": len(acts), "acts_via_basis": inherited, "businesses": len(numbers),
                   "persons": len(persons), "persons_on_committees": len(on_committees),
-                  "former_members": len(former),
+                  "former_members": len(former), "consultations": len(cons_out),
                   "organisations": len(used_orgs)},
         "acts": acts,
         "businesses": biz_out,
@@ -891,6 +973,7 @@ def main() -> int:
         "organisations": {oid: orgs[oid] for oid in sorted(used_orgs, key=int)},
         # Keyed by parliament person number, like the members in businesses[*].preconsultations.
         "former_members": {k: former[k] for k in sorted(former, key=int)},
+        "consultations": cons_out,
     }
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

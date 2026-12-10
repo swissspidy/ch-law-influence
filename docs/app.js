@@ -289,7 +289,8 @@
         thenAll.size ? stat(thenAll.size, 'members when debated', `${stillAll.length} still in parliament`) : null,
         stat(members.size, 'members on them today'),
         stat(paidIn.length, 'with a paid mandate', 'in a sector their committee oversees'),
-        stat(a.businesses.length || '—', a.based_on ? 'no business linked directly' : 'parliamentary businesses')),
+        stat(a.businesses.length || '—', a.based_on ? 'no business linked directly' : 'parliamentary businesses'),
+        (a.consultations || []).length ? stat(a.consultations.length, 'public consultations', 'on changes to it') : null),
       topGroups.length ? el('p', {}, 'Interest groups most often behind these in-sector mandates: ', ...topGroups.flatMap(([g, n], i) => [i ? ', ' : '', el('strong', { text: g }), ` (${n})`])) : null,
     ];
     if (a.based_on) {
@@ -318,6 +319,18 @@
               `Final vote ${COUNCIL[v.council]} ${(v.date || '').slice(0, 10)}: ${tally(v.counts)} — ${v.bill || 'bill title not published'}` +
               (ab.votes[k].attributed ? '' : ' (one of several bills in this business; may not concern this act)') }))) : null);
         }));
+    }
+    const cons = (a.consultations || []).map(id => ({ id, ...data.consultations[id] }))
+      // Newest first; announced ones that have not opened go last.
+      .sort((x, y) => (y.start || '').localeCompare(x.start || ''));
+    if (cons.length) {
+      const DOCS = [['addressees', 'who was invited'], ['submissions', 'submissions'], ['result', 'result report (lists who answered)']];
+      out.push(el('h2', { text: 'Public consultations' }),
+        el('p', { class: 'muted', text: 'Before a change goes to parliament, the government or a committee asks cantons, parties and interest groups for their views (Vernehmlassung). Who was invited and who answered is in each consultation\'s documents (PDF).' }),
+        more(cons, 6, (c) => el('li', {},
+          c.url ? el('a', { href: c.url, text: c.title || c.id }) : el('span', { text: c.title || c.id }),
+          el('div', { class: 'muted' }, c.start ? `${c.start} – ${c.end || '?'}` : 'announced, not opened', c.by ? ` · ${c.by}` : '',
+            ...DOCS.filter(([k]) => c.docs?.[k] && webUrl(c.docs[k])).flatMap(([k, label]) => [' · ', el('a', { href: webUrl(c.docs[k]), text: label })])))));
     }
     for (const ac of comms) {
       const n = ac.number, c = C[n];

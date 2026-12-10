@@ -109,6 +109,20 @@ def test_web_url():
     assert fi.web_url("https://:443") is None  # a port but no host
 
 
+def test_consultation_links():
+    base, iri = "https://www.fedlex.admin.ch/de/consultation-procedures", "https://fedlex.data.admin.ch/eli/dl/proj/"
+    # Listed under the year it opened, not the year in its id.
+    assert fi.consultation_page("proj/2021/113/cons_1", "2022-12-21", "2023-04-04", "2026-12-10") == \
+        f"{base}/ended/2022#{iri}2021/113/cons_1"
+    assert fi.consultation_page("proj/2026/65/cons_1", "2026-09-09", "2026-12-11", "2026-12-10") == \
+        f"{base}/ongoing/2026#{iri}2026/65/cons_1"
+    assert fi.consultation_page("proj/2026/104/cons_1", None, None, "2026-12-10") == f"{base}/foreseen#{iri}2026/104/cons_1"
+    assert fi.consultation_page("proj/2023/84/cons_1", None, None, "2026-12-10") is None  # announced, never opened
+    assert fi.filestore_pdf("https://fedlex.data.admin.ch/eli/dl/proj/2022/51/cons_1/doc_7") == (
+        "https://www.fedlex.admin.ch/filestore/fedlex.data.admin.ch/eli/dl/proj/2022/51/cons_1/doc_7/de/pdf-a/"
+        "fedlex-data-admin-ch-eli-dl-proj-2022-51-cons_1-doc_7-de-pdf-a.pdf")
+
+
 def test_members_between():
     h = [
         {"person": "1", "committee": "9", "function": "Präsident/in", "from": "2019-12-02", "to": "2021-11-28"},
@@ -166,6 +180,13 @@ def test_committed_data_shape():
             seen |= set(pc["members"])
     assert seen <= sitting | set(former) and set(former) <= seen
     assert data["stats"]["former_members"] == len(former)
+    cons = data["consultations"]
+    used = {c for a in acts.values() for c in a.get("consultations", [])}
+    assert used == set(cons) and data["stats"]["consultations"] == len(cons)
+    for c in cons.values():
+        assert c["url"] is None or c["url"].startswith("https://www.fedlex.admin.ch/de/consultation-procedures/")
+        assert set(c.get("docs", {})) <= {"addressees", "submissions", "result"}
+        assert all(u.startswith("https://www.fedlex.admin.ch/filestore/") for u in c.get("docs", {}).values())
     # Every organisation a mandate or badge refers to is in the table, and nothing else.
     refs = {i["org_id"] for p in persons.values() for i in p["interests"]} | {
         m["org_id"] for p in persons.values() for b in p["badges"] for m in b["mandates"]}
