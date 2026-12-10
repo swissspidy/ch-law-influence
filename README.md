@@ -16,7 +16,7 @@ The site has a page for each:
 - **organisation**: members with a mandate there or a badge guest from there, the committees overseeing its sector, and the laws those committees handled;
 - **committee**: members and the laws it pre-consulted.
 
-The overview ranks committees by the share of members holding a paid mandate in the sectors they oversee, and lists the organisations with the most members of parliament (and their parties), the best-connected members, the largest parliamentary groups and the sectors with the most paid mandates.
+The overview ranks committees by the share of members holding a paid mandate in the sectors they oversee, and lists the organisations with the most members of parliament (and their parties), the best-connected members, the members and organisations with the highest declared compensation, the largest parliamentary groups and the sectors with the most paid mandates.
 
 **Network.** Two members are connected when they hold a mandate at the same organisation; parties and parliamentary groups are left out, since they connect their members by definition. The network score is eigenvector centrality on that graph, where an organisation with *k* members adds 1/(*k*−1) to each pair, so a tie through a small board weighs more than one through a large association. A score of 100 marks the most central member; the others are scaled to it. Because a member's score is proportional to the sum, over their organisations, of the organisation's weight times the scores of the other members there, each organisation's share of that sum is shown on the member page as where the score comes from. It is computed in the browser from the published mandates.
 
