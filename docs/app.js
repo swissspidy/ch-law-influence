@@ -116,7 +116,7 @@
     }
     const order = ids.filter(id => x[id] > 0).sort((a, b) => x[b] - x[a]);
     const rank = Object.fromEntries(order.map((id, k) => [id, k + 1]));
-    // A member's score is the sum over their organisations of w(o) × the scores of the other members there,
+    // A member's score is proportional to the sum over their organisations of w(o) × the scores of the other members there,
     // so each organisation's share of that sum says where the score comes from.
     const drivers = (id) => {
       const parts = (P[id].interests || []).map(i => i.org_id).filter((o, k, a) => orgMembers[o]?.size > 1 && a.indexOf(o) === k)
