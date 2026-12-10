@@ -106,6 +106,23 @@ def test_web_url():
     assert fi.web_url(" https://Example.ch/Pfad?x=1 ") == "https://example.ch/Pfad?x=1"
     assert fi.web_url("javascript:alert(1)") is None and fi.web_url("https://[broken") is None
     assert fi.web_url("www.example.ch") is None and fi.web_url(None) is None
+    assert fi.web_url("https://:443") is None  # a port but no host
+
+
+def test_members_between():
+    h = [
+        {"person": "1", "committee": "9", "function": "Präsident/in", "from": "2019-12-02", "to": "2021-11-28"},
+        {"person": "1", "committee": "9", "function": "Mitglied", "from": "2021-11-29", "to": None},
+        {"person": "2", "committee": "9", "function": "Mitglied", "from": "2015-11-30", "to": "2020-01-31"},
+        {"person": "3", "committee": "9", "function": "Stellvertreter/in", "from": "2020-01-01", "to": None},
+        {"person": "4", "committee": "10", "function": "Mitglied", "from": "2000-01-01", "to": None},
+        {"person": "5", "committee": "9", "function": "Mitglied", "from": "2022-06-01", "to": None},
+        {"person": "6", "committee": "9", "function": "Mitglied", "from": None, "to": None},
+    ]
+    # Overlap with the window counts; substitutes, other committees and undated rows do not.
+    assert fi.members_between(h, "9", "2020-01-15", "2021-03-01") == {"members": ["1", "2"], "chairs": ["1"]}
+    assert fi.members_between(h, "9", "2022-01-01", "2022-06-01") == {"members": ["1", "5"], "chairs": []}
+    assert fi.members_between(h, "9", "1990-01-01", "1990-12-31") == {"members": [], "chairs": []}
 
 
 def test_committed_data_shape():
@@ -137,6 +154,18 @@ def test_committed_data_shape():
                 "yes", "no", "abstain", "absent", "excused", "resigned", "president"}
     for c in comms.values():
         assert set(c["members"]) <= set(persons)
+    # Members at the time of a pre-consultation resolve to a sitting member or a former one, never both.
+    former = data["former_members"]
+    sitting = {p["person_number"] for p in persons.values() if p.get("person_number")}
+    assert not sitting & set(former)
+    seen = set()
+    for b in biz.values():
+        for n, pc in b["preconsultations"].items():
+            assert n in comms and pc["first"] <= pc["last"]
+            assert set(pc["chairs"]) <= set(pc["members"])
+            seen |= set(pc["members"])
+    assert seen <= sitting | set(former) and set(former) <= seen
+    assert data["stats"]["former_members"] == len(former)
     # Every organisation a mandate or badge refers to is in the table, and nothing else.
     refs = {i["org_id"] for p in persons.values() for i in p["interests"]} | {
         m["org_id"] for p in persons.values() for b in p["badges"] for m in b["mandates"]}

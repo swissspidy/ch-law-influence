@@ -365,6 +365,73 @@ def fetch_preconsultations(numbers: set[str], cache: Path) -> dict[str, dict]:
     return have
 
 
+def _odata_day(value: str | None) -> str | None:
+    """ISO date of an OData "/Date(ms)/" value; dates before 1970 are negative."""
+    ms = re.search(r"-?\d+", value or "")
+    return (datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+            + datetime.timedelta(milliseconds=int(ms.group()))).date().isoformat() if ms else None
+
+
+# Parliament's history gives party names in full; use the short forms Lobbywatch uses for sitting members.
+PARTY_SHORT = {
+    "Sozialdemokratische Partei der Schweiz": "SP", "Schweizerische Volkspartei": "SVP",
+    "Christlichdemokratische Volkspartei der Schweiz": "CVP", "Freisinnig-Demokratische Partei der Schweiz": "FDP",
+    "FDP.Die Liberalen": "FDP", "Grüne Partei der Schweiz": "Grüne", "GRÜNE Schweiz": "Grüne",
+    "Grünliberale Partei": "GLP", "Liberale Partei der Schweiz": "LPS",
+    "Bürgerlich-Demokratische Partei Schweiz": "BDP", "Evangelische Volkspartei der Schweiz": "EVP",
+    "Landesring der Unabhängigen": "LdU", "Partei der Arbeit der Schweiz": "PdA", "Lega dei Ticinesi": "Lega",
+    "Eidgenössisch-Demokratische Union": "EDU", "Christlich-soziale Partei": "CSP", "Schweizer Demokraten": "SD",
+    "Die Mitte": "M", "parteilos": "parteilos",
+}
+
+# Substitutes stand in for single meetings; they are not members of the committee.
+NOT_MEMBERS = {"Stellvertreter/in"}
+
+
+def fetch_committee_history(cache: Path, refresh: bool) -> list[dict]:
+    """Every committee membership on record, with its dates (MemberCommitteeHistory, about 11k rows)."""
+    path = cache / "odata_committee_history.json"
+    stale = path.exists() and (time.time() - path.stat().st_mtime) > LW_MAX_AGE_DAYS * 86400
+    if path.exists() and not (refresh or stale):
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        print(f"[odata] committee history: {len(rows)} memberships cached")
+        return rows
+    rows, skip, page = [], 0, 1000
+    while True:
+        url = f"{ODATA}/MemberCommitteeHistory?" + urllib.parse.urlencode({
+            "$filter": "Language eq 'DE'", "$format": "json", "$top": page, "$skip": skip,
+            "$orderby": "ID",
+            "$select": "PersonNumber,FirstName,LastName,CommitteeNumber,CommitteeFunctionName,DateJoining,"
+                       "DateLeaving,PartyAbbreviation,CantonAbbreviation,CouncilAbbreviation",
+        })
+        d = json.loads(http_get(url))["d"]
+        batch = d if isinstance(d, list) else d["results"]
+        rows += [{
+            "person": str(r["PersonNumber"]), "name": f"{r['FirstName']} {r['LastName']}",
+            "committee": str(r["CommitteeNumber"]), "function": r["CommitteeFunctionName"],
+            "from": _odata_day(r["DateJoining"]), "to": _odata_day(r["DateLeaving"]),
+            "party": r["PartyAbbreviation"], "canton": r["CantonAbbreviation"], "council": r["CouncilAbbreviation"],
+        } for r in batch]
+        if len(batch) < page:
+            break
+        skip += page
+    path.write_text(json.dumps(rows, ensure_ascii=False, indent=0), encoding="utf-8")
+    print(f"[odata] committee history: {len(rows)} memberships fetched")
+    return rows
+
+
+def members_between(history: list[dict], committee: str, first: str, last: str) -> dict:
+    """Who was on a committee at some point in [first, last]: {"members": [...], "chairs": [...]}."""
+    members, chairs = set(), set()
+    for r in history:
+        if (r["committee"] == committee and r["function"] not in NOT_MEMBERS and r["from"]
+                and r["from"] <= last and (r["to"] is None or r["to"] >= first)):
+            members.add(r["person"])
+            if (r["function"] or "").startswith("Präsident"):
+                chairs.add(r["person"])
+    return {"members": sorted(members, key=int), "chairs": sorted(chairs, key=int)}
+
+
 def fetch_business_ids(numbers: set[str], cache: Path) -> dict[str, dict]:
     """Curia Vista business id and title per short number; absent when Curia Vista has no record."""
     path = cache / "odata_business.json"
@@ -535,7 +602,7 @@ def web_url(url: str | None) -> str | None:
         u = urllib.parse.urlsplit((url or "").strip())
     except ValueError:  # e.g. "https://[broken"
         return None
-    if u.scheme.lower() not in ("http", "https") or not u.netloc:
+    if u.scheme.lower() not in ("http", "https") or not u.hostname:
         return None
     return urllib.parse.urlunsplit((u.scheme.lower(), u.netloc.lower(), u.path, u.query, u.fragment))
 
@@ -685,6 +752,7 @@ def main() -> int:
     lw, lw_date = load_lobbywatch(cache, args.refresh)
     persons, committees, members, orgs = build_people(lw)
     pnum2lw = {p["person_number"]: pid for pid, p in persons.items() if p.get("person_number")}
+    history = fetch_committee_history(cache, args.refresh)
 
     acts, biz_out = {}, {}
     for sr, bs in sorted(sr_biz.items()):
@@ -709,6 +777,10 @@ def main() -> int:
                 biz_out[b] = {
                     "title": info.get("title") or (known or {}).get("title"), "type": info.get("type"),
                     "committees": sorted(c["abbr"] for c in cs.values() if c["abbr"]),
+                    # Who sat on each committee while it pre-consulted this business (parliament person numbers).
+                    "preconsultations": {n: {"first": c["first"], "last": c["last"],
+                                             **members_between(history, n, c["first"], c["last"])}
+                                         for n, c in sorted(cs.items()) if n in committees and c.get("first")},
                     "final_votes": fv,
                     # Link only businesses Curia Vista knows; older ones (roughly pre-1993) have no record and
                     # the page would render empty.
@@ -779,6 +851,13 @@ def main() -> int:
             1 for pid in mem for i in persons[pid]["interests"]
             if c["lw_id"] in orgs[i["org_id"]]["sector_committees"])}
     on_committees = {pid for c in comm_out.values() for pid in c["members"]}
+    # Members who sat on those committees then but are no longer in parliament: Lobbywatch has no record of
+    # them, so keep what parliament's history says (their latest membership row).
+    then = {m for b in biz_out.values() for pc in b["preconsultations"].values() for m in pc["members"]}
+    former = {}
+    for r in sorted(history, key=lambda r: r["from"] or ""):
+        if r["person"] in then and r["person"] not in pnum2lw:
+            former[r["person"]] = {"name": r["name"], "party": PARTY_SHORT.get(r["party"], r["party"]), "canton": r["canton"], "council": r["council"]}
     used_orgs = {i["org_id"] for p in persons.values() for i in p["interests"]} | {
         m["org_id"] for p in persons.values() for b in p["badges"] for m in b["mandates"]}
     out = {
@@ -791,7 +870,9 @@ def main() -> int:
             "lobbywatch": LW_EXPORT,
         },
         "caveats": [
-            "Committee members and interests are the CURRENT ones, not those at the time a business was debated.",
+            "Committee members are shown both as they were while a business was pre-consulted (parliament's"
+            " membership history, from the 1990s) and as they are today. Interests are always TODAY's: Lobbywatch"
+            " publishes current declarations only, so former members have none here.",
             "Acts are linked through the parliamentary businesses that Fedlex ties to them. Ordinances, which"
             " parliament doesn't vote on, inherit the committees of the laws their preamble cites as their basis.",
             "A declared interest is a disclosed fact, not evidence of improper influence.",
@@ -800,6 +881,7 @@ def main() -> int:
         ],
         "stats": {"acts": len(acts), "acts_via_basis": inherited, "businesses": len(numbers),
                   "persons": len(persons), "persons_on_committees": len(on_committees),
+                  "former_members": len(former),
                   "organisations": len(used_orgs)},
         "acts": acts,
         "businesses": biz_out,
@@ -807,6 +889,8 @@ def main() -> int:
         # Every sitting member, so that each has a page, not only those on a committee linked to an act.
         "persons": {pid: persons[pid] for pid in sorted(persons, key=int)},
         "organisations": {oid: orgs[oid] for oid in sorted(used_orgs, key=int)},
+        # Keyed by parliament person number, like the members in businesses[*].preconsultations.
+        "former_members": {k: former[k] for k in sorted(former, key=int)},
     }
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

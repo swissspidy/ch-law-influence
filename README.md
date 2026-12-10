@@ -3,14 +3,15 @@
 For each Swiss federal act in force, this lists:
 - the parliamentary businesses that enacted or amended it,
 - the committees that pre-consulted those businesses,
+- who sat on those committees while they debated it, and which of them are still in parliament,
 - those committees' current members, with their declared mandates and the people they gave parliament access badges to,
 - and how each member voted in the final vote (*Schlussabstimmung*) on the act.
 
 **Site:** https://swissspidy.github.io/ch-law-influence/ (deployed from `docs/` by [`pages.yml`](.github/workflows/pages.yml))
 
 The site has a page for each:
-- **law**: committees that prepared it, their members ranked by paid mandates in the sectors the committee oversees, and their final votes;
-- **member of parliament**: committees, mandates grouped by sector, access-badge guests, and every final vote on a linked act;
+- **law**: committees that prepared it, who sat on them at the time, their members today ranked by paid mandates in the sectors the committee oversees, and their final votes;
+- **member of parliament**: committees, the laws they helped prepare as a committee member, mandates grouped by sector, access-badge guests, and every final vote on a linked act;
 - **organisation**: members with a mandate there or a badge guest from there, the committees overseeing its sector, and the laws those committees handled;
 - **committee**: members and the laws it pre-consulted.
 
@@ -28,7 +29,9 @@ This grew out of [lean-ch-law](https://github.com/swissspidy/lean-ch-law), a for
    - This covers 826 acts from 755 businesses: about a quarter from 2019 on, most from 2000–2018, and some from the 1980s and 1990s.
    - Pre-1993 businesses have no Curia Vista record, so they are listed without a link.
    - **Ordinances** never go through parliament. Each ordinance's preamble (*Ingress*, "gestützt auf Artikel 96 KVG") names the laws it rests on, so an ordinance inherits the committees of those laws. Only the start of each XML file is downloaded to read it. Procedural bases (Constitution, RVOG, VwVG, FHG, BPG) are ignored when a substantive law is cited too, and an ordinance resting on another ordinance follows it one step further (the page names that ordinance). Some acts with no linked business are laws older than the Fedlex links; they are handled the same way. This adds about 1,650 acts and covers 2,035 of the 2,163 domestic acts in force.
-2. **[Parliament OData](https://ws.parlament.ch/odata.svc/)** (`Preconsultation`): which committees pre-consulted each business (e.g. `SGK-N`, `SGK-S`).
+2. **[Parliament OData](https://ws.parlament.ch/odata.svc/)**:
+   - `Preconsultation`: which committees pre-consulted each business (e.g. `SGK-N`, `SGK-S`), and when.
+   - `MemberCommitteeHistory`: every committee membership with its start and end dates (substitutes excluded). Everyone who sat on the committee at some point between its first and last session on a business counts as a member at the time. The records start in the 1990s; older debates have no members listed.
 3. **[Lobbywatch.ch](https://lobbywatch.ch/datenexport/) weekly export**:
    - the committees' current members,
    - their declared mandates, marked paid or unpaid, with the amount where it is known,
@@ -47,13 +50,13 @@ python3 tools/fetch_influence.py --refresh  # refetch everything
 python3 -m pytest -q tests                  # offline tests
 ```
 
-`influence.json` holds `acts`, `businesses`, `committees`, `persons` (every sitting member) and `organisations` tables that refer to each other by key, so that each record appears once. Each organisation carries Lobbywatch's `legal_form`; parliamentary groups also carry a `homepage`. `businesses` lists only the final votes that some act refers to.
+`influence.json` holds `acts`, `businesses`, `committees`, `persons` (every sitting member), `former_members` (members at the time of a debate who have since left parliament, keyed by parliament person number) and `organisations` tables that refer to each other by key, so that each record appears once. Each organisation carries Lobbywatch's `legal_form`; parliamentary groups also carry a `homepage`. `businesses` lists only the final votes that some act refers to, and under `preconsultations` the members (parliament person numbers) of each committee while it handled the business.
 
 Only the Python standard library is needed (pytest for the tests). A workflow regenerates the data every week, after Lobbywatch publishes its export, and commits it when something changed.
 
 ## Caveats
 
-- Members and interests are the **current** ones, not those at the time a business was debated.
+- Interests are the **current** ones: Lobbywatch publishes only current declarations under an open licence, so for a member at the time of a debate the site shows what they declare today, and nothing for members who have left parliament.
 - A declared interest is a disclosed fact, not evidence of improper influence.
 - Final votes are shown only for members still in office.
 - Where a business has several bills, Council of States final votes are matched to bills by their order within the same day.

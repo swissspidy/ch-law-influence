@@ -16,7 +16,7 @@
   const show = (...nodes) => view.replaceChildren(...nodes.flat(Infinity).filter(x => x != null && x !== false));
   let data;
   try {
-    data = await (await fetch('data/influence.json?v=3')).json();
+    data = await (await fetch('data/influence.json?v=4')).json();
   } catch (e) {
     show(el('p', { text: `Could not load the data (${e.message}).` }));
     return;
@@ -43,6 +43,34 @@
   for (const a of Object.values(A)) {
     for (const b of a.businesses) for (const v of b.votes) (voteActs[v.id] ||= []).push({ sr: a.sr, attributed: v.attributed });
   }
+  // Committee members at the time a business was pre-consulted, keyed by parliament person number.
+  const F = data.former_members || {};
+  const pnum2pid = {};                // parliament person number -> Lobbywatch id (sitting members)
+  for (const [pid, p] of Object.entries(P)) if (p.person_number) pnum2pid[p.person_number] = pid;
+  const thenActs = {};                // person number -> Map(sr -> {sr, n, last}) of laws debated while they sat on the committee
+  for (const a of Object.values(A)) for (const ab of a.businesses) {
+    for (const [n, pc] of Object.entries(B[ab.number].preconsultations || {})) for (const m of pc.members) {
+      const seen = (thenActs[m] ||= new Map()).get(a.sr);
+      if (!seen || pc.last > seen.last) thenActs[m].set(a.sr, { sr: a.sr, n, last: pc.last });
+    }
+  }
+  // Who sat on committee n while it pre-consulted any of these businesses, and over which dates.
+  const debate = (numbers, n) => {
+    let first = null, last = null;
+    const members = new Set(), chairs = new Set(), years = new Set(), uncovered = new Set();
+    for (const num of numbers) {
+      const pc = B[num]?.preconsultations?.[n];
+      if (!pc) continue;
+      // Debates older than parliament's membership records have no members; report their years apart.
+      for (let y = +pc.first.slice(0, 4); y <= +pc.last.slice(0, 4); y++) (pc.members.length ? years : uncovered).add(y);
+      if (!first || pc.first < first) first = pc.first;
+      if (!last || pc.last > last) last = pc.last;
+      pc.members.forEach(m => members.add(m));
+      pc.chairs.forEach(m => chairs.add(m));
+    }
+    const sorted = (xs) => [...xs].sort((x, y) => x - y);
+    return { first, last, members: [...members], chairs, years: sorted(years), uncovered: sorted(uncovered) };
+  };
   const dependents = {};              // law SR -> acts whose preamble leads to it
   for (const a of Object.values(A)) for (const s of a.based_on || []) (dependents[s] ||= []).push(a.sr);
 
@@ -81,6 +109,20 @@
   // Link only web addresses from the export, never another scheme (javascript:, data:, …).
   const webUrl = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
   const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+  const bioUrl = (pnum) => `https://www.parlament.ch/de/biografie?CouncillorId=${pnum}`;
+  // A member then: their page here if still in parliament, else parliament's biography.
+  const mpLink = (pnum) => pnum2pid[pnum] ? personLink(pnum2pid[pnum])
+    : el('a', { href: bioUrl(pnum), text: F[pnum]?.name || `Member ${pnum}`, title: 'No longer in parliament: biography on parlament.ch' });
+  const mpWho = (pnum) => pnum2pid[pnum] ? who(P[pnum2pid[pnum]]) : F[pnum] ? who(F[pnum]) : '';
+  // [1991, 2003, 2010, 2011, 2023] -> "1991, 2003, 2010–2011, 2023"
+  const yearList = (ys) => {
+    const out = [];
+    for (const y of ys) {
+      const last = out[out.length - 1];
+      if (last && y === last[1] + 1) last[1] = y; else out.push([y, y]);
+    }
+    return out.map(([a, b]) => a === b ? String(a) : `${a}–${b}`).join(', ');
+  };
   const orgLink = (id) => el('a', { href: `#/org/${id}`, text: orgName(id) });
   const commLink = (n, long) => el('a', { href: `#/committee/${n}`, text: long ? `${C[n].abbr} — ${C[n].name}` : C[n].abbr, title: C[n].name });
   const bizLink = (number) => {
@@ -184,7 +226,7 @@
         el('h2', { text: 'How to use this' }),
         el('ol', {},
           el('li', {}, 'Search for a law (e.g. ', lawLink('832.10', 'KVG'), ', ', lawLink('220', 'OR'), '), a member of parliament, a committee or an organisation.'),
-          el('li', {}, 'A law page shows the parliamentary committees that prepared it and their members today. ',
+          el('li', {}, 'A law page shows the parliamentary committees that prepared it, who sat on them at the time, and their members today. ',
             el('mark', { text: 'Highlighted' }), ' mandates are in a sector that committee oversees.'),
           el('li', {}, 'Click a member to see all their mandates, badge guests and final votes; click an organisation to see which members it is tied to and which laws their committees handle.'))),
       el('div', { class: 'stats' },
@@ -230,6 +272,9 @@
       for (const i of inSector(P[pid], c.number)) { const s = O[i.org_id].lobby_group || O[i.org_id].sector; sectorCount[s] = (sectorCount[s] || 0) + 1; }
     }
     const topGroups = Object.entries(sectorCount).sort((x, y) => y[1] - x[1]).slice(0, 5);
+    const debates = comms.map(c => ({ n: c.number, ...debate((c.via ? A[c.via] : a).businesses.map(b => b.number), c.number) }));
+    const thenAll = new Set(debates.flatMap(d => d.members));
+    const stillAll = [...thenAll].filter(m => pnum2pid[m]);
     const finals = a.businesses.flatMap(b => b.votes.map(v => ({ ...B[b.number].final_votes.find(f => f.id === v.id), attributed: v.attributed, number: b.number })));
 
     const out = [
@@ -237,6 +282,7 @@
       el('p', {}, el('a', { href: fedlexUrl(a), text: a.title }), el('span', { class: 'muted', text: ' (Fedlex)' })),
       el('div', { class: 'stats' },
         stat(comms.length, comms.length === 1 ? 'committee' : 'committees', a.based_on ? 'handled the laws it rests on' : 'pre-consulted it'),
+        thenAll.size ? stat(thenAll.size, 'members when debated', `${stillAll.length} still in parliament`) : null,
         stat(members.size, 'members on them today'),
         stat(paidIn.length, 'with a paid mandate', 'in a sector their committee oversees'),
         stat(a.businesses.length || '—', a.based_on ? 'no business linked directly' : 'parliamentary businesses')),
@@ -273,8 +319,12 @@
       const n = ac.number, c = C[n];
       const onlyMatch = el('input', { type: 'checkbox', id: `m-${n}`, checked: '' });
       const box = el('div');
+      const d = debates.find(x => x.n === n);
       out.push(el('h2', {}, commLink(n, true)),
-        el('p', { class: 'muted', text: `Pre-consulted ${plural(ac.businesses, 'business', 'businesses')} on ${ac.via ? actLabel(ac.via) : 'this act'}, last ${ac.last_preconsultation || 'n/a'}. ${c.members.length} current members; ${c.sector_matched_interests} mandates in sectors this committee oversees.` }),
+        el('p', { class: 'muted', text: `Pre-consulted ${plural(ac.businesses, 'business', 'businesses')} on ${ac.via ? actLabel(ac.via) : 'this act'}, last ${ac.last_preconsultation || 'n/a'}.` }),
+        thenSection(d, n),
+        el('h3', { text: `Members today (${c.members.length})` }),
+        el('p', { class: 'muted', text: `${c.sector_matched_interests} of their mandates are in sectors this committee oversees.` }),
         el('label', { for: `m-${n}` }, onlyMatch, ' only show mandates in this committee\'s sectors'), box);
       const draw = () => {
         const ranked = c.members.filter(pid => P[pid]).map(pid => ({ pid, p: P[pid], m: inSector(P[pid], n) }))
@@ -308,6 +358,34 @@
     show(...out);
   }
 
+  // Members of committee n while it debated: who they were, and whether they are still in parliament.
+  function thenSection(d, n) {
+    if (!d.members.length) {
+      return el('p', { class: 'muted', text: d.uncovered.length
+        ? `Parliament's membership records do not reach back to ${yearList(d.uncovered)}, when this was pre-consulted.`
+        : 'No pre-consultation date on record.' });
+    }
+    const rows = d.members.map(m => {
+      const pid = pnum2pid[m], ins = pid ? inSector(P[pid], n) : [];
+      return { m, pid, ins, paid: ins.filter(isPaid).length };
+    }).sort((x, y) => (!!y.pid - !!x.pid) || y.paid - x.paid || y.ins.length - x.ins.length
+      || (F[x.m]?.name || P[x.pid]?.name || '').localeCompare(F[y.m]?.name || P[y.pid]?.name || '', 'de'));
+    const still = rows.filter(r => r.pid);
+    return el('div', {},
+      el('h3', { text: `Members while it was debated (${yearList(d.years)})` }),
+      el('p', {}, `${plural(rows.length, 'member')} sat on the committee while it pre-consulted ${d.years.length > 1 ? 'these businesses' : 'it'}. `,
+        el('strong', { text: `${still.length} are still in parliament` }),
+        still.length ? `, and ${still.filter(r => r.paid).length} of them hold a paid mandate today in a sector this committee oversees.` : '.',
+        el('span', { class: 'muted', text: ' Mandates are today\'s: Lobbywatch does not publish past declarations, so it cannot show what members held at the time.' }),
+        d.uncovered.length ? el('span', { class: 'muted', text: ` Earlier debates (${yearList(d.uncovered)}) predate parliament's membership records.` }) : null),
+      more(rows, 12, (r) => tr(
+        el('td', {}, mpLink(r.m), d.chairs.has(r.m) ? [' ', pill('chair')] : null),
+        mpWho(r.m),
+        r.pid ? 'In parliament' : el('td', { class: 'muted', text: 'Left parliament' }),
+        r.pid ? el('td', {}, pill(`${r.ins.length} in-sector`, r.ins.length ? 'match' : ''), r.paid ? [' ', pill(`${r.paid} paid`, 'match')] : null) : el('td', { class: 'muted', text: '—' })),
+        (trs) => table(['Member', 'Party · canton · council', 'Today', 'Mandates in its sectors today'], trs)));
+  }
+
   // ------------------------------------------------------------ person
   const actList = (xs, prefix) => {
     if (!xs.length) return null;
@@ -331,6 +409,7 @@
       if (v.decisions[pid] && voteActs[v.id]) votes.push({ ...v, number, title: b.title, acts: voteActs[v.id] });
     }
     votes.sort((x, y) => (y.date || '').localeCompare(x.date || ''));
+    const prepared = [...(thenActs[p.person_number]?.values() || [])].sort((x, y) => (y.last || '').localeCompare(x.last || ''));
     const yes = votes.filter(v => v.decisions[pid] === 'yes').length, no = votes.filter(v => v.decisions[pid] === 'no').length;
 
     show(
@@ -341,11 +420,18 @@
         stat(p.interests.length, 'declared mandates', `${p.interests.filter(isPaid).length} paid`),
         stat(p.interests.filter(overseen).length, 'in sectors their committees oversee'),
         stat(p.badges.length, 'access badges given'),
+        stat(prepared.length, 'laws they helped prepare', 'on the committee at the time'),
         stat(votes.length, 'final votes on record', `${yes} yes · ${no} no`)),
       el('h2', { text: 'Committees' }),
       comms.length ? el('ul', { class: 'plain' }, ...comms.map(n => el('li', {}, commLink(n, true),
         ` — ${plural((commActs[n] || []).filter(x => x.direct).length, 'law')} it pre-consulted; ${inSector(p, n).length} of these mandates are in its sectors`)))
         : el('p', { class: 'muted', text: 'Not on a committee linked to an act in force.' }),
+      el('h2', { text: 'Laws they helped prepare' }),
+      prepared.length ? [el('p', { class: 'muted', text: `Laws whose business their committee pre-consulted while they sat on it (parliament's membership records, from the 1990s). Highlighted: they hold a mandate today in a sector that committee oversees.` }),
+        more(prepared, 12, (x) => el('tr', { class: inSector(p, x.n).length ? 'match' : '' },
+          el('td', {}, lawLink(x.sr)), el('td', { text: A[x.sr].title || '' }), el('td', {}, C[x.n] ? commLink(x.n) : x.n), el('td', { text: (x.last || '').slice(0, 4) })),
+          (trs) => table(['Law', 'Title', 'Committee', 'Last debated'], trs))]
+        : el('p', { class: 'muted', text: 'None on record.' }),
       el('h2', { text: 'Mandates by sector' }),
       p.interests.length ? el('div', {}, ...Object.entries(bySector).sort((x, y) => y[1].length - x[1].length).map(([s, is]) =>
         el('details', { open: is.some(overseen) ? '' : null },
