@@ -47,11 +47,15 @@
   const F = data.former_members || {};
   const pnum2pid = {};                // parliament person number -> Lobbywatch id (sitting members)
   for (const [pid, p] of Object.entries(P)) if (p.person_number) pnum2pid[p.person_number] = pid;
-  const thenActs = {};                // person number -> Map(sr -> {sr, n, last}) of laws debated while they sat on the committee
+  // person number -> Map(sr -> {sr, ns: Set of committees, last}): laws debated while they sat on one of its committees
+  const thenActs = {};
   for (const a of Object.values(A)) for (const ab of a.businesses) {
     for (const [n, pc] of Object.entries(B[ab.number].preconsultations || {})) for (const m of pc.members) {
-      const seen = (thenActs[m] ||= new Map()).get(a.sr);
-      if (!seen || pc.last > seen.last) thenActs[m].set(a.sr, { sr: a.sr, n, last: pc.last });
+      const byLaw = (thenActs[m] ||= new Map());
+      if (!byLaw.has(a.sr)) byLaw.set(a.sr, { sr: a.sr, ns: new Set(), last: pc.last });
+      const x = byLaw.get(a.sr);
+      x.ns.add(n);
+      if (pc.last > x.last) x.last = pc.last;
     }
   }
   // Who sat on committee n while it pre-consulted any of these businesses, and over which dates.
@@ -427,9 +431,10 @@
         ` — ${plural((commActs[n] || []).filter(x => x.direct).length, 'law')} it pre-consulted; ${inSector(p, n).length} of these mandates are in its sectors`)))
         : el('p', { class: 'muted', text: 'Not on a committee linked to an act in force.' }),
       el('h2', { text: 'Laws they helped prepare' }),
-      prepared.length ? [el('p', { class: 'muted', text: `Laws whose business their committee pre-consulted while they sat on it (parliament's membership records, from the 1990s). Highlighted: they hold a mandate today in a sector that committee oversees.` }),
-        more(prepared, 12, (x) => el('tr', { class: inSector(p, x.n).length ? 'match' : '' },
-          el('td', {}, lawLink(x.sr)), el('td', { text: A[x.sr].title || '' }), el('td', {}, C[x.n] ? commLink(x.n) : x.n), el('td', { text: (x.last || '').slice(0, 4) })),
+      prepared.length ? [el('p', { class: 'muted', text: `Laws whose business their committee pre-consulted while they sat on it (parliament's membership records, from the 1990s). Highlighted: they hold a mandate today in a sector one of those committees oversees.` }),
+        more(prepared, 12, (x) => el('tr', { class: [...x.ns].some(n => C[n] && inSector(p, n).length) ? 'match' : '' },
+          el('td', {}, lawLink(x.sr)), el('td', { text: A[x.sr].title || '' }),
+          el('td', {}, ...[...x.ns].flatMap((n, k) => [k ? ' ' : '', C[n] ? commLink(n) : n])), el('td', { text: (x.last || '').slice(0, 4) })),
           (trs) => table(['Law', 'Title', 'Committee', 'Last debated'], trs))]
         : el('p', { class: 'muted', text: 'None on record.' }),
       el('h2', { text: 'Mandates by sector' }),
