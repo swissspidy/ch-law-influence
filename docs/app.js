@@ -424,7 +424,9 @@
         el('p', { class: 'muted', text: `${c.sector_matched_interests} of their mandates are in sectors this committee oversees.` }),
         el('label', { for: `m-${n}` }, onlyMatch, ' only show mandates in this committee\'s sectors'), box);
       const draw = () => {
-        const open = new Set([...box.querySelectorAll(':scope > details[open]')].map(d => d.dataset.pid));  // keep what the reader opened
+        // Keep what the reader opened, and keyboard focus on the same member.
+        const open = new Set([...box.querySelectorAll(':scope > details[open]')].map(d => d.dataset.pid));
+        const focused = box.contains(document.activeElement) ? document.activeElement.closest('details[data-pid]')?.dataset.pid : null;
         const fin = finals();
         const ranked = c.members.filter(pid => P[pid]).map(pid => ({ pid, p: P[pid], m: inSector(P[pid], n) }))
           .sort((x, y) => y.m.filter(isPaid).length - x.m.filter(isPaid).length || y.m.length - x.m.length);
@@ -450,6 +452,7 @@
                 mine.some(v => !v.attributed) ? el('p', { class: 'muted', text: '* One of several bills in this business; it may not be the one that changed this act. Not counted in the summary.' }) : null) : null,
               el('p', {}, el('a', { href: `#/person/${pid}`, text: `All about ${p.name} →` }))));
         }));
+        if (focused) box.querySelector(`details[data-pid="${focused}"] > summary`)?.focus();
       };
       onlyMatch.addEventListener('change', draw);
       draw();
