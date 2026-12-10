@@ -112,7 +112,7 @@
     return { score: (id) => Math.round(100 * x[id]), rank: (id) => rank[id], order };
   })();
   const contacts = (pid) => [...(shared[pid] || [])].map(([q, oids]) => ({ pid: q, oids }));
-  const crossParty = (pid) => contacts(pid).filter(c => P[c.pid].party !== P[pid].party).length;
+  const crossParty = (pid) => contacts(pid).filter(c => P[c.pid].party && P[pid].party && P[c.pid].party !== P[pid].party).length;  // unknown party is not "other"
   const dependents = {};              // law SR -> acts whose preamble leads to it
   for (const a of Object.values(A)) for (const s of a.based_on || []) (dependents[s] ||= []).push(a.sr);
 
@@ -294,7 +294,7 @@
       el('p', { class: 'muted', text: 'Two members are connected when they hold a mandate at the same organisation (parties and parliamentary groups aside). The network score is high for members whose contacts are well connected themselves; ties through a large association count less than ties through a small board. 100 = most central.' }),
       table(['Member', 'Party · canton · council', 'Network score', 'Shares an organisation with', 'Of whom other parties'], hubs.map(pid => tr(
         personLink(pid), who(P[pid]), el('td', {}, el('span', { class: 'bar', style: `--w:${network.score(pid)}%` }), ' ', String(network.score(pid))),
-        plural(contacts(pid).length, 'member'), String(crossParty(pid))))),
+        plural(contacts(pid).length, 'member'), P[pid].party ? String(crossParty(pid)) : '–'))),
       el('h2', { text: 'Largest parliamentary groups' }),
       el('p', { class: 'muted', text: 'Cross-party clubs of members of parliament on one topic. Membership is usually unpaid, but an interest group often runs the secretariat; the linked site is the one Lobbywatch records for the group.' }),
       table(['Group', 'Sector', 'Members', 'Linked site'], groups.map(o => tr(
@@ -501,7 +501,7 @@
           (trs) => table(['Law', 'Title', 'Committee', 'Last debated'], trs))]
         : el('p', { class: 'muted', text: 'None on record.' }),
       el('h2', { text: 'Network' }),
-      ties.length ? [el('p', {}, `Shares at least one organisation with ${plural(ties.length, 'other member')}, ${crossParty(pid)} of them from other parties. `,
+      ties.length ? [el('p', {}, `Shares at least one organisation with ${plural(ties.length, 'other member')}${P[pid].party ? `, ${crossParty(pid)} of them from other parties` : ''}. `,
         `Network score ${network.score(pid)} (rank ${network.rank(pid)} of ${Object.keys(P).length}).`,
         el('span', { class: 'muted', text: ' Parties and parliamentary groups are not counted.' })),
         more(ties, 10, (c) => tr(personLink(c.pid), who(P[c.pid]), el('td', {}, ...c.oids.flatMap((o, k) => [k ? '; ' : '', orgLink(o)]))),
