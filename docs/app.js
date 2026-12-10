@@ -16,7 +16,7 @@
   const show = (...nodes) => view.replaceChildren(...nodes.flat(Infinity).filter(x => x != null && x !== false));
   let data;
   try {
-    data = await (await fetch('data/influence.json?v=4')).json();
+    data = await (await fetch('data/influence.json?v=5')).json();
   } catch (e) {
     show(el('p', { text: `Could not load the data (${e.message}).` }));
     return;
@@ -75,6 +75,44 @@
     const sorted = (xs) => [...xs].sort((x, y) => x - y);
     return { first, last, members: [...members], chairs, years: sorted(years), uncovered: sorted(uncovered) };
   };
+  // ---- network: members are linked when they hold a mandate at the same organisation.
+  // Parties and parliamentary groups are left out: they link their members by definition.
+  const linksMembers = (oid) => O[oid].name && !['Parlamentarische Gruppe', 'Parlamentarische Freundschaftsgruppe'].includes(O[oid].legal_form)
+    && O[oid].lobby_group !== 'Parteien';
+  const shared = {};                  // pid -> Map(other pid -> [org ids])
+  const orgMembers = {};              // org id -> Set(pid), linking organisations only
+  for (const [pid, p] of Object.entries(P)) for (const i of p.interests) {
+    if (linksMembers(i.org_id)) (orgMembers[i.org_id] ||= new Set()).add(pid);
+  }
+  for (const [oid, ms] of Object.entries(orgMembers)) {
+    const list = [...ms];
+    for (const a of list) for (const b of list) if (a !== b) {
+      const m = (shared[a] ||= new Map());
+      if (!m.has(b)) m.set(b, []);
+      m.get(b).push(oid);
+    }
+  }
+  // Eigenvector centrality: high when a member shares organisations with other well-connected members.
+  // Each organisation with k members adds 1/(k-1) to each pair, so a large association counts less per tie.
+  const network = (() => {
+    const ids = Object.keys(P), w = (oid) => 1 / (orgMembers[oid].size - 1);
+    let x = Object.fromEntries(ids.map(id => [id, 1]));
+    for (let it = 0; it < 100; it++) {
+      const y = {};
+      let norm = 0;
+      for (const a of ids) {
+        let v = 0;
+        for (const [b, oids] of shared[a] || []) v += x[b] * oids.reduce((s, o) => s + w(o), 0);
+        y[a] = v; norm = Math.max(norm, v);
+      }
+      x = Object.fromEntries(ids.map(id => [id, norm ? y[id] / norm : 0]));
+    }
+    const order = ids.filter(id => x[id] > 0).sort((a, b) => x[b] - x[a]);
+    const rank = Object.fromEntries(order.map((id, k) => [id, k + 1]));
+    return { score: (id) => Math.round(100 * x[id]), rank: (id) => rank[id], order };
+  })();
+  const contacts = (pid) => [...(shared[pid] || [])].map(([q, oids]) => ({ pid: q, oids }));
+  const crossParty = (pid) => contacts(pid).filter(c => P[c.pid].party !== P[pid].party).length;
   const dependents = {};              // law SR -> acts whose preamble leads to it
   for (const a of Object.values(A)) for (const s of a.based_on || []) (dependents[s] ||= []).push(a.sr);
 
@@ -212,7 +250,10 @@
     })).map(o => ({ ...o, reach: new Set([...o.mps, ...o.badges]).size }))
       .sort((x, y) => y.reach - x.reach || y.mps.size - x.mps.size);
     // Parliamentary groups are clubs of members of parliament, so they would crowd out every organisation.
-    const orgs = ranked.filter(o => !orgKind(o.id) && O[o.id].name).slice(0, 15);
+    // Parties are left out too: every member of a party holds a mandate there.
+    const orgs = ranked.filter(o => !orgKind(o.id) && O[o.id].name && O[o.id].lobby_group !== 'Parteien').slice(0, 15);
+    const parties = (pids) => [...new Set([...pids].map(pid => P[pid].party).filter(Boolean))].sort();
+    const hubs = network.order.slice(0, 15);
     const groups = ranked.filter(o => orgKind(o.id) === 'Parliamentary group').slice(0, 10);
     const sectors = {};
     for (const p of Object.values(P)) for (const i of p.interests) {
@@ -246,9 +287,14 @@
         String(c.laws)))),
       el('h2', { text: 'Organisations with the most members of parliament' }),
       el('p', { class: 'muted', text: 'Members of parliament with a mandate there, or who gave an access badge to someone with a mandate there.' }),
-      table(['Organisation', 'Sector', 'Members with a mandate', 'Via a badge guest'], orgs.map(o => tr(
-        orgLink(o.id), O[o.id].sector || '', String(o.mps.size), String(o.badges.size)))),
-      el('p', { class: 'muted', text: 'Parliamentary groups are listed separately below.' }),
+      table(['Organisation', 'Sector', 'Members with a mandate', 'Their parties', 'Via a badge guest'], orgs.map(o => tr(
+        orgLink(o.id), O[o.id].sector || '', String(o.mps.size), el('td', {}, ...parties(o.mps).map(x => pill(x))), String(o.badges.size)))),
+      el('p', { class: 'muted', text: 'Parties are left out; parliamentary groups are listed separately below.' }),
+      el('h2', { text: 'Best-connected members' }),
+      el('p', { class: 'muted', text: 'Two members are connected when they hold a mandate at the same organisation (parties and parliamentary groups aside). The network score is high for members whose contacts are well connected themselves; ties through a large association count less than ties through a small board. 100 = most central.' }),
+      table(['Member', 'Party · canton · council', 'Network score', 'Shares an organisation with', 'Of whom other parties'], hubs.map(pid => tr(
+        personLink(pid), who(P[pid]), el('td', {}, el('span', { class: 'bar', style: `--w:${network.score(pid)}%` }), ' ', String(network.score(pid))),
+        plural(contacts(pid).length, 'member'), String(crossParty(pid))))),
       el('h2', { text: 'Largest parliamentary groups' }),
       el('p', { class: 'muted', text: 'Cross-party clubs of members of parliament on one topic. Membership is usually unpaid, but an interest group often runs the secretariat; the linked site is the one Lobbywatch records for the group.' }),
       table(['Group', 'Sector', 'Members', 'Linked site'], groups.map(o => tr(
@@ -426,6 +472,9 @@
       if (v.decisions[pid] && voteActs[v.id]) votes.push({ ...v, number, title: b.title, acts: voteActs[v.id] });
     }
     votes.sort((x, y) => (y.date || '').localeCompare(x.date || ''));
+    // Closest ties first: most shared organisations, then the smaller ones (a shared board says more than a shared association).
+    const ties = contacts(pid).sort((a, b) => b.oids.length - a.oids.length
+      || Math.min(...a.oids.map(o => orgMembers[o].size)) - Math.min(...b.oids.map(o => orgMembers[o].size)));
     const prepared = [...(thenActs[p.person_number]?.values() || [])].sort((x, y) => (y.last || '').localeCompare(x.last || ''));
     const yes = votes.filter(v => v.decisions[pid] === 'yes').length, no = votes.filter(v => v.decisions[pid] === 'no').length;
 
@@ -438,6 +487,7 @@
         stat(p.interests.filter(overseen).length, 'in sectors their committees oversee'),
         stat(p.badges.length, 'access badges given'),
         stat(prepared.length, 'laws they helped prepare', 'on the committee at the time'),
+        stat(network.score(pid), 'network score', network.rank(pid) ? `rank ${network.rank(pid)} of ${Object.keys(P).length}` : 'no shared organisation'),
         stat(votes.length, 'final votes on record', `${yes} yes · ${no} no`)),
       el('h2', { text: 'Committees' }),
       comms.length ? el('ul', { class: 'plain' }, ...comms.map(n => el('li', {}, commLink(n, true),
@@ -450,6 +500,13 @@
           el('td', {}, ...[...x.ns].flatMap((n, k) => [k ? ' ' : '', C[n] ? commLink(n) : n])), el('td', { text: (x.last || '').slice(0, 4) })),
           (trs) => table(['Law', 'Title', 'Committee', 'Last debated'], trs))]
         : el('p', { class: 'muted', text: 'None on record.' }),
+      el('h2', { text: 'Network' }),
+      ties.length ? [el('p', {}, `Shares at least one organisation with ${plural(ties.length, 'other member')}, ${crossParty(pid)} of them from other parties. `,
+        `Network score ${network.score(pid)} (rank ${network.rank(pid)} of ${Object.keys(P).length}).`,
+        el('span', { class: 'muted', text: ' Parties and parliamentary groups are not counted.' })),
+        more(ties, 10, (c) => tr(personLink(c.pid), who(P[c.pid]), el('td', {}, ...c.oids.flatMap((o, k) => [k ? '; ' : '', orgLink(o)]))),
+          (trs) => table(['Member', 'Party · canton · council', 'Shared organisations'], trs))]
+        : el('p', { class: 'muted', text: 'Shares no organisation with another member (parties and parliamentary groups aside).' }),
       el('h2', { text: 'Mandates by sector' }),
       p.interests.length ? el('div', {}, ...Object.entries(bySector).sort((x, y) => y[1].length - x[1].length).map(([s, is]) =>
         el('details', { open: is.some(overseen) ? '' : null },
