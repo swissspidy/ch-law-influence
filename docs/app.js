@@ -265,8 +265,8 @@
 
   // ------------------------------------------------------------ search
   const index = [
-    // An act that replaces another under the same SR number is found by the old name too.
-    ...Object.values(A).map(a => ({ kind: 'Law', key: [a.sr, a.abbr || '', a.replaces?.abbr || ''], text: [a.title, a.replaces?.title].filter(Boolean).join(' '), label: `SR ${a.sr} — ${a.abbr ? a.abbr + ': ' : ''}${a.title}`, href: `#/law/${a.sr}`, weight: a.based_on ? 0.2 : 0 })),
+    // An act that replaces another under the same SR number, or is about to be replaced, is found by the other name too.
+    ...Object.values(A).map(a => ({ kind: 'Law', key: [a.sr, a.abbr || '', a.replaces?.abbr || '', a.replaced_by?.abbr || ''], text: [a.title, a.replaces?.title, a.replaced_by?.title].filter(Boolean).join(' '), label: `SR ${a.sr} — ${a.abbr ? a.abbr + ': ' : ''}${a.title}`, href: `#/law/${a.sr}`, weight: a.based_on ? 0.2 : 0 })),
     ...Object.entries(P).map(([pid, p]) => ({ kind: 'Member', key: [p.name], text: p.name, label: `${p.name} (${who(p)})`, href: `#/person/${pid}`, weight: 0 })),
     ...Object.entries(C).map(([n, c]) => ({ kind: 'Committee', key: [c.abbr], text: c.name, label: `${c.abbr} — ${c.name}`, href: `#/committee/${n}`, weight: 0 })),
     ...Object.entries(O).map(([id, o]) => ({ kind: orgKind(id) ? 'Group' : 'Organisation', key: [o.name || ''], text: [orgName(id), o.lobby_group].filter(Boolean).join(' '), label: `${orgName(id)}${o.sector ? ' (' + o.sector + ')' : ''}`, href: `#/org/${id}`, weight: 0.1 + 0.9 / (1 + (orgMandates[id] || []).length + (orgBadges[id] || []).length) })),
@@ -319,8 +319,10 @@
     }
     const sectorRows = Object.entries(sectors).sort((x, y) => y[1].paid - x[1].paid);
     const maxPaid = sectorRows[0][1].paid;
-    const soon = Object.values(A).filter(isUpcoming)
-      .sort((x, y) => x.in_force_from.localeCompare(y.in_force_from) || x.sr.localeCompare(y.sr, 'de', { numeric: true }));
+    // Upcoming acts, and those the site shows only as the successor named on the page of the act in force.
+    const soon = Object.values(A).flatMap(a => isUpcoming(a) ? [{ sr: a.sr, act: a, replaces: a.replaces }]
+      : a.replaced_by && isUpcoming(a.replaced_by) ? [{ sr: a.sr, act: a.replaced_by, replaces: a }] : [])
+      .sort((x, y) => x.act.in_force_from.localeCompare(y.act.in_force_from) || x.sr.localeCompare(y.sr, 'de', { numeric: true }));
     const amended = Object.values(A).filter(a => !a.based_on).sort((x, y) => y.businesses.length - x.businesses.length).slice(0, 10);
 
     show(
@@ -339,8 +341,8 @@
       soon.length ? [
         el('h2', { text: 'Entering into force soon' }),
         el('p', { class: 'muted', text: 'Acts already published in Fedlex with a later date of entry into force. Where one replaces an act under the same SR number, its page says so.' }),
-        more(soon, 10, (a) => el('li', {}, lawLink(a.sr), ` ${a.title} `, pill(`from ${longDate(a.in_force_from)}`),
-          a.replaces ? el('span', { class: 'muted', text: a.replaces.abbr && a.replaces.abbr === a.abbr ? ' replaces the current version' : ` replaces ${a.replaces.abbr || a.replaces.title}` }) : null)),
+        more(soon, 10, ({ sr, act: a, replaces: r }) => el('li', {}, lawLink(sr, `${a.abbr ? a.abbr + ' · ' : ''}SR ${sr}`), ` ${a.title} `, pill(`from ${longDate(a.in_force_from)}`),
+          r ? el('span', { class: 'muted', text: r.abbr && r.abbr === a.abbr ? ' replaces the current version' : ` replaces ${r.abbr || r.title}` }) : null)),
       ] : null,
       el('h2', { text: 'Committees: how many members hold a paid mandate in the sectors they oversee' }),
       el('p', { class: 'muted', text: 'Share of each committee\'s members with at least one paid mandate at an organisation that Lobbywatch files under a sector the committee oversees. That is a sector overlap, not a finding that a particular law affects the organisation. Economic committees score high partly because their sector (Wirtschaft) is broad.' }),

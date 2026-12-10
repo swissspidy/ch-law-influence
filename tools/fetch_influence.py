@@ -177,7 +177,7 @@ SELECT DISTINCT ?act ?sr ?end ?title ?abbr WHERE {
                 "eli": r["act"], "title": (r["title"] or "").strip() or None, "abbr": (r["abbr"] or "").strip() or None}}
     for sr, (_, v) in upcoming.items():
         if sr in out and out[sr]["eli"] != v["eli"]:
-            v["replaces"] = {k: out[sr][k] for k in ("eli", "title", "abbr")}
+            v["replaces"] = out[sr]  # with its own predecessor, if any, so that consultations follow both
         out[sr] = v
     out = dict(sorted(out.items()))
     path.write_text(json.dumps(out, ensure_ascii=False, indent=0), encoding="utf-8")
@@ -1001,6 +1001,23 @@ def main() -> int:
     unlinked = {sr: eli2url[v["eli"]] for sr, v in catalog.items()
                 if sr not in acts and not sr.startswith("0.") and v["eli"] in eli2url}
     bases = {sr: preamble_bases(pre) for sr, pre in fetch_preambles(unlinked, cache).items()}
+    # Decide each fallback before ordinances look up their bases, so that they find the act at its SR number:
+    # the upcoming act stands when it has a business or a basis; otherwise the act in force keeps its place.
+    maybe_linked = set(acts) | {sr for sr, key in fallbacks.items() if key in acts}
+    restored = {}
+    for sr, key in fallbacks.items():
+        if sr in acts or ordinance_parents(sr, bases, maybe_linked):
+            acts.pop(key, None), unlinked.pop(key, None), bases.pop(key, None), catalog.pop(key)
+            continue
+        restored[sr], catalog[sr] = catalog[sr], catalog.pop(key)
+        unlinked.pop(sr, None)
+        if key in acts:
+            acts[sr] = acts.pop(key) | {"sr": sr}
+        if key in unlinked:
+            unlinked[sr], bases[sr] = unlinked.pop(key), bases.pop(key, [])
+        print(f"[join] {sr}: nothing links the act replacing it yet; keeping the act in force")
+    # Only the businesses of the acts kept.
+    biz_out = {n: b for n, b in biz_out.items() if n in {ab["number"] for a in acts.values() for ab in a["businesses"]}}
     linked = set(acts)
     for sr in sorted(unlinked):
         parents = ordinance_parents(sr, bases, linked)
@@ -1016,22 +1033,23 @@ def main() -> int:
         if (cites := cited_bases(sr, bases)) != parents:
             # Reached partly through other ordinances (or some cited acts have no committees): say both.
             acts[sr]["cites"] = cites
-    for sr, key in fallbacks.items():
-        prev = acts.pop(key, None)
-        if prev and sr not in acts:
-            succ = act_record(sr, catalog[sr])
-            acts[sr] = prev | {"sr": sr, "replaced_by": {k: succ[k] for k in ("abbr", "title", "eli", "fedlex_url", "in_force_from")}}
-            print(f"[join] {sr}: nothing links the act replacing it yet; keeping the act in force")
+    for sr, succ in restored.items():
+        if sr in acts:
+            r = act_record(sr, succ)
+            acts[sr]["replaced_by"] = {k: r[k] for k in ("abbr", "title", "eli", "fedlex_url", "in_force_from")}
     inherited = sum(1 for a in acts.values() if "based_on" in a)
     print(f"[join] {inherited} more acts linked through the laws they are based on")
 
     # Public consultations on changes to each act: who was asked, and who answered, is in the documents
     # on each consultation's Fedlex page (addressee list, submissions, result report).
     eli2act = {a["eli"]: sr for sr, a in acts.items()}
-    # Consultations on the act a not-yet-in-force act replaces concern the act at that SR number too (they
-    # are often the consultation on the replacement itself).
-    eli2act |= {a["replaces"]["eli"]: sr for sr, a in acts.items() if a.get("replaces")}
-    eli2act |= {a["replaced_by"]["eli"]: sr for sr, a in acts.items() if a.get("replaced_by")}
+    # Consultations on the acts an act replaced, or on the act about to replace it, concern the act at that SR
+    # number too (they are often the consultation on the replacement itself).
+    for sr in acts:
+        for entry in (catalog[sr], restored.get(sr)):
+            while entry:
+                eli2act.setdefault(entry["eli"], sr)
+                entry = entry.get("replaces")
     cons_out = {}
     for cid, c in sorted(fetch_consultations(cache, args.refresh).items(), key=lambda kv: kv[1]["start"] or ""):
         hits = sorted({eli2act[e] for e in c["acts"] if e in eli2act})
@@ -1089,7 +1107,7 @@ def main() -> int:
             " to bills by order when a business has several bills.",
         ],
         "stats": {"acts": len(acts), "acts_via_basis": inherited,
-                  "acts_upcoming": sum(1 for a in acts.values() if is_upcoming(a)), "businesses": len(numbers),
+                  "acts_upcoming": sum(1 for a in acts.values() if is_upcoming(a)), "businesses": len(biz_out),
                   "persons": len(persons), "persons_on_committees": len(on_committees),
                   "former_members": len(former), "consultations": len(cons_out),
                   "organisations": len(used_orgs)},

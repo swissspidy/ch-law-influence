@@ -121,7 +121,9 @@ def test_fetch_active_acts_status_and_dates(tmp_path):
     assert got["0.3"]["in_force_from"] == "2999-01-01" and "replaces" not in got["0.3"]
     # the next act to enter into force takes the SR number, and names the act it replaces
     assert got["814.621"]["eli"] == E + "7" and got["814.621"]["in_force_from"] == "2998-01-01"
-    assert got["814.621"]["replaces"] == {"eli": E + "6", "title": "VGV", "abbr": "VGV"}
+    # ... keeping the replaced act's own predecessor, so consultations on either still reach the SR number
+    assert got["814.621"]["replaces"]["eli"] == E + "6" and got["814.621"]["replaces"]["abbr"] == "VGV"
+    assert got["814.621"]["replaces"]["replaces"]["eli"] == E + "13"
     assert json.loads((tmp_path / "fedlex_active_acts.json").read_text(encoding="utf-8")) == got
 
 
@@ -190,6 +192,8 @@ def test_committed_data_shape():
             assert all(v["id"] in vote_ids and isinstance(v["attributed"], bool) for v in b["votes"])
         for c in act["committees"]:
             assert c["number"] in comms and (c.get("via") is None or c["via"] in act["based_on"])
+    # Only businesses some act refers to are published.
+    assert set(biz) == {b["number"] for a in acts.values() for b in a["businesses"]}
     for b in biz.values():
         assert b["url"] is None or b["url"].startswith("https://www.parlament.ch/")
         for v in b["final_votes"]:
@@ -342,6 +346,15 @@ def test_short_partial_response_is_not_cached_as_no_preamble(tmp_path, monkeypat
     with pytest.raises(SystemExit):
         fi.fetch_preambles({"3.0": fi.FEDLEX_FILESTORE + "z.xml"}, tmp_path)
     assert json.loads((tmp_path / "fedlex_preambles_by_url.json").read_text(encoding="utf-8")) == {}
+
+
+def test_act_record_names_replacements_shallowly():
+    old = {"eli": "e/1", "title": "Old", "abbr": "O", "in_force_from": "2000-01-01", "replaces": {"eli": "e/0", "title": "Older", "abbr": None}}
+    new = {"eli": "e/2", "title": "New", "abbr": "N", "in_force_from": "2999-01-01", "replaces": old}
+    rec = fi.act_record("1.1", new)
+    assert rec["in_force_from"] == "2999-01-01"
+    assert rec["replaces"] == {"abbr": "O", "title": "Old", "eli": "e/1", "fedlex_url": fi.reader_url("e/1")}
+    assert "in_force_from" not in fi.act_record("1.1", {"eli": "e/3", "title": "T", "abbr": None})
 
 
 def test_split_output_round_trips():
