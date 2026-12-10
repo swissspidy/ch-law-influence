@@ -51,6 +51,8 @@ PARLIAMENTARY_GROUPS = ("Parlamentarische Gruppe", "Parlamentarische Freundschaf
 LW_EXPORT = "https://cms.lobbywatch.ch/sites/lobbywatch.ch/files/exports/lobbywatch_export_flat.json.zip"
 UA = "ch-law-influence/0.1 (+https://github.com/swissspidy/ch-law-influence)"
 ELI = "https://fedlex.data.admin.ch/eli/"
+IN_FORCE = "https://fedlex.data.admin.ch/vocabulary/enforcement-status/0"
+NOT_YET_IN_FORCE = "https://fedlex.data.admin.ch/vocabulary/enforcement-status/4"
 
 LW_TABLES = [
     "parlamentarier", "partei", "kommission", "in_kommission", "interessenbindung",
@@ -95,11 +97,17 @@ def norm_business(pid: str) -> str | None:
 # ---------------------------------------------------------------- 1. Fedlex
 
 def fetch_active_acts(cache: Path) -> dict[str, dict]:
-    """SR number -> {eli, title, abbr} for every act of the Classified Compilation in force today.
+    """SR number -> {eli, title, abbr} for every act of the Classified Compilation in force today, and for
+    every act already published with a date on which it will enter into force.
 
     An act counts as in force when Fedlex marks it so, or, where it gives no status, when today lies
     between its entry into force and its end date. Where several acts share an SR number, the one
     with an explicit status and the latest entry into force wins.
+
+    An act that Fedlex marks as not yet in force, or that has no status and enters into force after today,
+    is listed with `in_force_from`. When it takes over the SR number of an act in force today (a total
+    revision, or a new ordinance that replaces an old one), it takes that act's place, which is kept under
+    `replaces`.
     """
     path = cache / "fedlex_active_acts.json"
     if path.exists():
@@ -111,26 +119,40 @@ SELECT DISTINCT ?act ?sr ?status ?entry ?end ?title ?abbr WHERE {
        jolux:classifiedByTaxonomyEntry/skos:notation ?sr ;
        jolux:isRealizedBy ?e .
   OPTIONAL { ?act jolux:inForceStatus ?status }
-  FILTER(!BOUND(?status) || ?status = <https://fedlex.data.admin.ch/vocabulary/enforcement-status/0>)
+  FILTER(!BOUND(?status) || ?status IN (<%s>, <%s>))
   OPTIONAL { ?act jolux:dateEntryInForce ?entry }
   OPTIONAL { ?act jolux:dateNoLongerInForce ?end }
   ?e jolux:language <http://publications.europa.eu/resource/authority/language/DEU> .
   OPTIONAL { ?e jolux:title ?title }
   OPTIONAL { ?e jolux:titleShort ?abbr }
-}"""
+}""" % (IN_FORCE, NOT_YET_IN_FORCE)
     today = datetime.date.today().isoformat()
     best: dict[str, tuple] = {}
-    print("[fedlex] acts in force ...")
+    upcoming: dict[str, tuple] = {}
+    print("[fedlex] acts in force or about to be ...")
     for r in sparql_csv(q):
         entry, end = r["entry"][:10], r["end"][:10]
-        if not r["status"] and (not entry or entry > today or (end and end < today)):
-            continue
         sr = r["sr"].strip()
+        info = {"eli": r["act"], "title": (r["title"] or "").strip() or None,
+                "abbr": (r["abbr"] or "").strip() or None}
+        if r["status"] == NOT_YET_IN_FORCE or (not r["status"] and entry > today):
+            # Only once its date is set, and not when it would already be out of force by then.
+            if entry > today and not (end and end <= entry):
+                key = (entry, r["act"])  # the next to enter into force
+                if sr not in upcoming or key < upcoming[sr][0]:
+                    upcoming[sr] = (key, info | {"in_force_from": entry})
+            continue
+        if not r["status"] and (not entry or (end and end < today)):
+            continue
         key = (bool(r["status"]), entry, r["act"])
         if sr not in best or key > best[sr][0]:
-            best[sr] = (key, {"eli": r["act"], "title": (r["title"] or "").strip() or None,
-                              "abbr": (r["abbr"] or "").strip() or None})
-    out = {sr: v for sr, (_, v) in sorted(best.items())}
+            best[sr] = (key, info)
+    out = {sr: v for sr, (_, v) in best.items()}
+    for sr, (_, v) in upcoming.items():
+        if sr in out and out[sr]["eli"] != v["eli"]:
+            v["replaces"] = out[sr]
+        out[sr] = v
+    out = dict(sorted(out.items()))
     path.write_text(json.dumps(out, ensure_ascii=False, indent=0), encoding="utf-8")
     return out
 
@@ -231,6 +253,32 @@ SELECT DISTINCT ?act ?dateApp ?url WHERE {{
         key = (r["dateApp"][:10], int((re.search(r"-xml-(\d+)\.xml$", r["url"]) or [0, 0])[1]))
         if r["act"] not in best or key > best[r["act"]][0]:
             best[r["act"]] = (key, r["url"])
+    out = {act: url for act, (_, url) in sorted(best.items())}
+    path.write_text(json.dumps(out, indent=0), encoding="utf-8")
+    return out
+
+
+def fetch_first_xml_urls(elis: list[str], cache: Path) -> dict[str, str]:
+    """eli/cc/... -> URL of the German XML of the first consolidation, for acts not yet in force."""
+    path = cache / "fedlex_first_xml_urls.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    best: dict[str, tuple[tuple[str, int], str]] = {}
+    if elis:
+        values = " ".join(f"<{e}>" for e in sorted(elis))
+        q = f"""PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>
+SELECT DISTINCT ?act ?dateApp ?url WHERE {{
+  VALUES ?act {{ {values} }}
+  ?cons jolux:isMemberOf ?act ; jolux:dateApplicability ?dateApp ; jolux:isRealizedBy ?e .
+  ?e jolux:language <http://publications.europa.eu/resource/authority/language/DEU> ; jolux:isEmbodiedBy ?m .
+  ?m jolux:userFormat <https://fedlex.data.admin.ch/vocabulary/user-format/xml> ; jolux:isExemplifiedBy ?url .
+}}"""
+        print("[fedlex] XML of acts not yet in force ...")
+        for r in sparql_csv(q):
+            # Earliest consolidation; among re-issued files of one date, the highest revision.
+            key = (r["dateApp"][:10], -int((re.search(r"-xml-(\d+)\.xml$", r["url"]) or [0, 0])[1]))
+            if r["act"] not in best or key < best[r["act"]][0]:
+                best[r["act"]] = (key, r["url"])
     out = {act: url for act, (_, url) in sorted(best.items())}
     path.write_text(json.dumps(out, indent=0), encoding="utf-8")
     return out
@@ -801,6 +849,21 @@ def details_path(out: Path) -> Path:
     return out.with_name(out.stem + "-details" + out.suffix)
 
 
+def reader_url(eli: str) -> str:
+    """Human-facing Fedlex page; the fedlex.data.admin.ch ELI URI is an RDF identifier, not a reader page."""
+    return eli.replace("https://fedlex.data.admin.ch/eli/", "https://www.fedlex.admin.ch/eli/") + "/de"
+
+
+def act_record(sr: str, c: dict) -> dict:
+    """The descriptive part of an act's output record, from its catalogue entry."""
+    out = {"sr": sr, "abbr": c["abbr"], "title": c["title"], "eli": c["eli"], "fedlex_url": reader_url(c["eli"])}
+    if c.get("in_force_from"):
+        out["in_force_from"] = c["in_force_from"]
+        if r := c.get("replaces"):
+            out["replaces"] = {"abbr": r["abbr"], "title": r["title"], "eli": r["eli"], "fedlex_url": reader_url(r["eli"])}
+    return out
+
+
 def split_output(out: dict) -> tuple[dict, dict]:
     """Move what only law and member pages need (final votes, consultations) into a second file that the
     site loads after its first render, so the overview and search come up sooner."""
@@ -893,17 +956,12 @@ def main() -> int:
             if not c:
                 continue  # subcommittees, joint/ad-hoc committees not tracked by Lobbywatch
             comms.append({"number": n, "businesses": comm_count[n], "last_preconsultation": last or None})
-        acts[sr] = {
-            "sr": sr, "abbr": catalog[sr]["abbr"], "title": catalog[sr]["title"],
-            "eli": catalog[sr]["eli"],
-            # Human-facing page; the fedlex.data.admin.ch ELI URI is an RDF identifier, not a reader page.
-            "fedlex_url": catalog[sr]["eli"].replace("https://fedlex.data.admin.ch/eli/", "https://www.fedlex.admin.ch/eli/") + "/de",
-            "businesses": businesses, "committees": comms,
-        }
+        acts[sr] = act_record(sr, catalog[sr]) | {"businesses": businesses, "committees": comms}
 
     # Acts without a parliamentary business of their own (mostly Federal Council ordinances) inherit the
     # committees of the laws their preamble cites as their basis.
-    eli2url = fetch_xml_urls(cache)
+    eli2url = fetch_xml_urls(cache) | fetch_first_xml_urls(
+        [v["eli"] for v in catalog.values() if v.get("in_force_from")], cache)
     unlinked = {sr: eli2url[v["eli"]] for sr, v in catalog.items()
                 if sr not in acts and not sr.startswith("0.") and v["eli"] in eli2url}
     bases = {sr: preamble_bases(pre) for sr, pre in fetch_preambles(unlinked, cache).items()}
@@ -919,11 +977,7 @@ def main() -> int:
                 if c["number"] not in seen:
                     seen.add(c["number"])
                     comms.append({**c, "via": p})
-        acts[sr] = {
-            "sr": sr, "abbr": catalog[sr]["abbr"], "title": catalog[sr]["title"], "eli": catalog[sr]["eli"],
-            "fedlex_url": catalog[sr]["eli"].replace("https://fedlex.data.admin.ch/eli/", "https://www.fedlex.admin.ch/eli/") + "/de",
-            "businesses": [], "committees": comms, "based_on": parents,
-        }
+        acts[sr] = act_record(sr, catalog[sr]) | {"businesses": [], "committees": comms, "based_on": parents}
         if (cites := cited_bases(sr, bases)) != parents:
             # Reached partly through other ordinances (or some cited acts have no committees): say both.
             acts[sr]["cites"] = cites
@@ -933,6 +987,9 @@ def main() -> int:
     # Public consultations on changes to each act: who was asked, and who answered, is in the documents
     # on each consultation's Fedlex page (addressee list, submissions, result report).
     eli2act = {a["eli"]: sr for sr, a in acts.items()}
+    # Consultations on the act a not-yet-in-force act replaces concern the act at that SR number too (they
+    # are often the consultation on the replacement itself).
+    eli2act |= {a["replaces"]["eli"]: sr for sr, a in acts.items() if a.get("replaces")}
     cons_out = {}
     for cid, c in sorted(fetch_consultations(cache, args.refresh).items(), key=lambda kv: kv[1]["start"] or ""):
         hits = sorted({eli2act[e] for e in c["acts"] if e in eli2act})
@@ -981,11 +1038,14 @@ def main() -> int:
             " publishes current declarations only, so former members have none here.",
             "Acts are linked through the parliamentary businesses that Fedlex ties to them. Ordinances, which"
             " parliament doesn't vote on, inherit the committees of the laws their preamble cites as their basis.",
+            "Acts already published with a later date of entry into force are included and marked with that date;"
+            " one that replaces an act in force under the same SR number takes its place.",
             "A declared interest is a disclosed fact, not evidence of improper influence.",
             "Final votes are shown only for members still in office. Council of States final votes are matched"
             " to bills by order when a business has several bills.",
         ],
-        "stats": {"acts": len(acts), "acts_via_basis": inherited, "businesses": len(numbers),
+        "stats": {"acts": len(acts), "acts_via_basis": inherited,
+                  "acts_upcoming": sum(1 for a in acts.values() if a.get("in_force_from")), "businesses": len(numbers),
                   "persons": len(persons), "persons_on_committees": len(on_committees),
                   "former_members": len(former), "consultations": len(cons_out),
                   "organisations": len(used_orgs)},

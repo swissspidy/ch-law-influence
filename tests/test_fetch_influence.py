@@ -82,6 +82,7 @@ def test_odata_all_follows_paging():
 def test_fetch_active_acts_status_and_dates(tmp_path):
     E = "https://fedlex.data.admin.ch/eli/cc/"
     s0 = "https://fedlex.data.admin.ch/vocabulary/enforcement-status/0"
+    s4 = "https://fedlex.data.admin.ch/vocabulary/enforcement-status/4"
     rows = [
         # explicit in-force status
         {"act": E + "1", "sr": "101", "status": s0, "entry": "", "end": "", "title": "BV", "abbr": "BV"},
@@ -93,11 +94,22 @@ def test_fetch_active_acts_status_and_dates(tmp_path):
         {"act": E + "4", "sr": "0.3", "status": "", "entry": "2999-01-01", "end": "", "title": "Y", "abbr": ""},
         # duplicate SR: explicit status wins over date-derived
         {"act": E + "5", "sr": "0.1", "status": s0, "entry": "1990-01-01", "end": "", "title": "T2", "abbr": ""},
+        # in force today, replaced at the same SR number by an act marked not yet in force
+        {"act": E + "6", "sr": "814.621", "status": s0, "entry": "2000-01-01", "end": "", "title": "VGV", "abbr": "VGV"},
+        {"act": E + "7", "sr": "814.621", "status": s4, "entry": "2998-01-01", "end": "", "title": "VerpV", "abbr": "VerpV"},
+        {"act": E + "8", "sr": "814.621", "status": s4, "entry": "2999-01-01", "end": "", "title": "Later", "abbr": ""},
+        # not yet in force, but no date set
+        {"act": E + "9", "sr": "0.4", "status": s4, "entry": "", "end": "", "title": "Z", "abbr": ""},
     ]
     with mock.patch.object(fi, "sparql_csv", return_value=rows):
         got = fi.fetch_active_acts(tmp_path)
-    assert set(got) == {"101", "0.1"}
+    assert set(got) == {"101", "0.1", "0.3", "814.621"}
     assert got["0.1"]["eli"] == E + "5" and got["0.1"]["abbr"] is None
+    assert "in_force_from" not in got["101"]
+    assert got["0.3"]["in_force_from"] == "2999-01-01" and "replaces" not in got["0.3"]
+    # the next act to enter into force takes the SR number, and names the act it replaces
+    assert got["814.621"]["eli"] == E + "7" and got["814.621"]["in_force_from"] == "2998-01-01"
+    assert got["814.621"]["replaces"] == {"eli": E + "6", "title": "VGV", "abbr": "VGV"}
     assert json.loads((tmp_path / "fedlex_active_acts.json").read_text(encoding="utf-8")) == got
 
 
@@ -153,6 +165,7 @@ def test_committed_data_shape():
     assert vote_ids == {v["id"] for a in acts.values() for b in a["businesses"] for v in b["votes"]}
     for act in acts.values():
         assert act["fedlex_url"].startswith("https://www.fedlex.admin.ch/eli/")
+        assert "replaces" not in act or "in_force_from" in act
         if "cites" in act:
             assert act["sr"] not in act["cites"] and act["cites"] != act["based_on"]
         for parent in act.get("based_on", []):
