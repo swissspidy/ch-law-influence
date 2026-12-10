@@ -5,12 +5,13 @@ For each Swiss federal act in force, this lists:
 - the committees that pre-consulted those businesses,
 - who sat on those committees while they debated it, and which of them are still in parliament,
 - those committees' current members, with their declared mandates and the people they gave parliament access badges to,
-- and how each member voted in the final vote (*Schlussabstimmung*) on the act.
+- how each member voted in the final vote (*Schlussabstimmung*) on the act,
+- and the public consultations (*Vernehmlassungen*) on changes to it, with links to who was invited and who answered.
 
 **Site:** https://swissspidy.github.io/ch-law-influence/ (deployed from `docs/` by [`pages.yml`](.github/workflows/pages.yml))
 
 The site has a page for each:
-- **law**: committees that prepared it, who sat on them at the time, their members today ranked by paid mandates in the sectors the committee oversees, and their final votes;
+- **law**: public consultations on it, committees that prepared it, who sat on them at the time, their members today ranked by paid mandates in the sectors the committee oversees, and their final votes;
 - **member of parliament**: committees, the laws they helped prepare as a committee member, mandates grouped by sector, access-badge guests, and every final vote on a linked act;
 - **organisation**: members with a mandate there or a badge guest from there, the committees overseeing its sector, and the laws those committees handled;
 - **committee**: members and the laws it pre-consulted.
@@ -38,7 +39,8 @@ This grew out of [lean-ch-law](https://github.com/swissspidy/lean-ch-law), a for
    - the people they gave access badges to, and those people's own mandates.
 
    A mandate is highlighted when Lobbywatch files the organisation under a sector that the committee oversees.
-4. **Final votes** per member on each business's bill(s) for the act:
+4. **[Fedlex SPARQL](https://fedlex.data.admin.ch/sparqlendpoint)** again: public consultations (`jolux:Consultation`) and the acts in force each would change (`foreseenImpactToLegalResource`), from 2000 on. Fedlex records only categories of participants (cantons, parties, the public); the names are in each consultation's PDFs, which the site links: the addressee list, the submissions and the result report.
+5. **Final votes** per member on each business's bill(s) for the act:
    - National Council: Parliament OData (`Vote`/`Voting`).
    - Council of States: [OpenParlData.ch](https://openparldata.ch) (`votings`/`votes`), from 2010 on.
 
@@ -50,7 +52,7 @@ python3 tools/fetch_influence.py --refresh  # refetch everything
 python3 -m pytest -q tests                  # offline tests
 ```
 
-`influence.json` holds `acts`, `businesses`, `committees`, `persons` (every sitting member), `former_members` (members at the time of a debate who have since left parliament, keyed by parliament person number) and `organisations` tables that refer to each other by key, so that each record appears once. Each organisation carries Lobbywatch's `legal_form`; parliamentary groups also carry a `homepage`. `businesses` lists only the final votes that some act refers to, and under `preconsultations` the members (parliament person numbers) of each committee while it handled the business.
+`influence.json` holds `acts`, `businesses`, `committees`, `persons` (every sitting member), `former_members` (members at the time of a debate who have since left parliament, keyed by parliament person number), `consultations` and `organisations` tables that refer to each other by key, so that each record appears once. Each organisation carries Lobbywatch's `legal_form`; parliamentary groups also carry a `homepage`. `businesses` lists only the final votes that some act refers to, and under `preconsultations` the members (parliament person numbers) of each committee while it handled the business.
 
 Only the Python standard library is needed (pytest for the tests). A workflow regenerates the data every week, after Lobbywatch publishes its export, and commits it when something changed.
 
