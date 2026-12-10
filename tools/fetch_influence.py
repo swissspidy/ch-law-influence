@@ -795,6 +795,29 @@ def build_people(lw: dict[str, list[dict]]) -> tuple[dict, dict, dict, dict]:
 
 # ------------------------------------------------------------------ main
 
+
+def details_path(out: Path) -> Path:
+    """influence.json -> influence-details.json, next to it."""
+    return out.with_name(out.stem + "-details" + out.suffix)
+
+
+def split_output(out: dict) -> tuple[dict, dict]:
+    """Move what only law and member pages need (final votes, consultations) into a second file that the
+    site loads after its first render, so the overview and search come up sooner."""
+    core = {k: v for k, v in out.items() if k != "consultations"}
+    core["businesses"] = {n: {k: v for k, v in b.items() if k != "final_votes"} for n, b in out["businesses"].items()}
+    details = {"generated_at": out["generated_at"],
+               "final_votes": {n: b["final_votes"] for n, b in out["businesses"].items() if b.get("final_votes")},
+               "consultations": out["consultations"]}
+    return core, details
+
+
+def merge_output(core: dict, details: dict) -> dict:
+    """Inverse of split_output."""
+    out = dict(core, consultations=details["consultations"])
+    out["businesses"] = {n: dict(b, final_votes=details["final_votes"].get(n, [])) for n, b in core["businesses"].items()}
+    return out
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--refresh", action="store_true", help="ignore caches and refetch everything")
@@ -976,9 +999,12 @@ def main() -> int:
         "former_members": {k: former[k] for k in sorted(former, key=int)},
         "consultations": cons_out,
     }
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
-    print(f"[done] {args.out}: {out['stats']}")
+    core, details = split_output(out)
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    for path, part in ((out_path, core), (details_path(out_path), details)):
+        path.write_text(json.dumps(part, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    print(f"[done] {args.out} (+ {details_path(out_path).name}): {out['stats']}")
     return 0
 
 

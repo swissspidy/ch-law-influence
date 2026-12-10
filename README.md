@@ -18,7 +18,7 @@ The site has a page for each:
 
 The overview ranks committees by the share of members holding a paid mandate in the sectors they oversee, and lists the organisations with the most members of parliament (and their parties), the best-connected members, the largest parliamentary groups and the sectors with the most paid mandates.
 
-**Network.** Two members are connected when they hold a mandate at the same organisation; parties and parliamentary groups are left out, since they connect their members by definition. The network score is eigenvector centrality on that graph, where an organisation with *k* members adds 1/(*k*−1) to each pair, so a tie through a small board weighs more than one through a large association. A score of 100 marks the most central member; the others are scaled to it. Because a member's score is the sum, over their organisations, of the organisation's weight times the scores of the other members there, each organisation's share of that sum is shown on the member page as where the score comes from. It is computed in the browser from the published mandates.
+**Network.** Two members are connected when they hold a mandate at the same organisation; parties and parliamentary groups are left out, since they connect their members by definition. The network score is eigenvector centrality on that graph, where an organisation with *k* members adds 1/(*k*−1) to each pair, so a tie through a small board weighs more than one through a large association. A score of 100 marks the most central member; the others are scaled to it. Because a member's score is proportional to the sum, over their organisations, of the organisation's weight times the scores of the other members there, each organisation's share of that sum is shown on the member page as where the score comes from. It is computed in the browser from the published mandates.
 
 Lobbywatch files parliamentary groups (cross-party clubs of members of parliament, such as the group "Sport") as organisations named after their topic. The site labels them as groups and links the site Lobbywatch records for each, usually that of the interest group running its secretariat.
 
@@ -26,7 +26,7 @@ This grew out of [lean-ch-law](https://github.com/swissspidy/lean-ch-law), a for
 
 ## How the data is joined
 
-[`tools/fetch_influence.py`](tools/fetch_influence.py) builds [`docs/data/influence.json`](docs/data/influence.json) from public sources:
+[`tools/fetch_influence.py`](tools/fetch_influence.py) builds [`docs/data/influence.json`](docs/data/influence.json) and [`influence-details.json`](docs/data/influence-details.json) from public sources:
 
 1. **[Fedlex SPARQL](https://fedlex.data.admin.ch/sparqlendpoint)**: acts in force in the Classified Compilation (SR). Each SR act (`eli/cc`) is traced back through the AS act (`eli/oc`) that enacted or amended it to the draft with `jolux:parliamentDraftId`, which is the Curia Vista business number (e.g. `21.063`).
    - This covers 826 acts from 755 businesses: about a quarter from 2019 on, most from 2000–2018, and some from the 1980s and 1990s.
@@ -54,7 +54,7 @@ python3 tools/fetch_influence.py --refresh  # refetch everything
 python3 -m pytest -q tests                  # offline tests
 ```
 
-`influence.json` holds `acts`, `businesses`, `committees`, `persons` (every sitting member), `former_members` (members at the time of a debate who have since left parliament, keyed by parliament person number), `consultations` and `organisations` tables that refer to each other by key, so that each record appears once. Each organisation carries Lobbywatch's `legal_form`; parliamentary groups also carry a `homepage`. `businesses` lists only the final votes that some act refers to, and under `preconsultations` the members (parliament person numbers) of each committee while it handled the business.
+The data comes in two files. `influence.json` is what every page needs; `influence-details.json` holds the final votes (`final_votes`, keyed by business number) and `consultations`, which only law and member pages show, and the site loads it after the first page is drawn. Together they hold `acts`, `businesses`, `committees`, `persons` (every sitting member), `former_members` (members at the time of a debate who have since left parliament, keyed by parliament person number), `consultations` and `organisations` tables that refer to each other by key, so that each record appears once. Each organisation carries Lobbywatch's `legal_form`; parliamentary groups also carry a `homepage`. `businesses` lists only the final votes that some act refers to, and under `preconsultations` the members (parliament person numbers) of each committee while it handled the business.
 
 Only the Python standard library is needed (pytest for the tests). A workflow regenerates the data every week, after Lobbywatch publishes its export, and commits it when something changed.
 
