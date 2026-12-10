@@ -212,13 +212,28 @@
   const barCell = (fraction, label) => el('td', { class: 'num' }, el('span', { class: 'meter' },
     el('span', { class: 'bar', style: `--w:${Math.round(100 * Math.min(1, Math.max(0, fraction)))}%`, 'aria-hidden': 'true' }), el('span', { text: label })));
   const table = (heads, rows) => el('div', { class: 'table-wrap' }, el('table', {},
-    el('thead', {}, el('tr', {}, ...heads.map(h => el('th', { text: h })))),
+    el('thead', {}, el('tr', {}, ...heads.map(h => el('th', { scope: 'col', text: h })))),
     el('tbody', {}, ...rows)));
   const tr = (...cells) => el('tr', {}, ...cells.map(c => c instanceof Node && c.tagName === 'TD' ? c : el('td', {}, c)));
   const stat = (n, label, sub) => el('div', { class: 'stat' }, el('strong', { text: typeof n === 'number' ? n.toLocaleString('de-CH') : n }), el('span', { text: label }), sub ? el('small', { text: sub }) : null);
   // Shows the first `n` items, with a button for the rest.
-  const more = (items, n, render, wrap = (xs) => el('ul', { class: 'plain' }, ...xs)) => {
+  // A list keeps the rest in the page as hidden="until-found", so the browser's find-in-page still finds them
+  // (and opens the list). Table rows can't be hidden that way, so tables, and browsers without it, add
+  // the rest only when the button is pressed.
+  const findable = 'onbeforematch' in HTMLElement.prototype;
+  const list = (xs) => el('ul', { class: 'plain' }, ...xs);
+  const more = (items, n, render, wrap = list) => {
     const box = el('div');
+    if (findable && wrap === list && items.length > n) {
+      const lis = items.map(render);
+      for (const li of lis.slice(n)) li.setAttribute('hidden', 'until-found');
+      const b = el('button', { type: 'button', class: 'more', text: `Show all ${items.length}` });
+      const showAll = () => { for (const li of lis) li.removeAttribute('hidden'); b.remove(); };
+      b.addEventListener('click', showAll);
+      box.addEventListener('beforematch', showAll);
+      box.append(list(lis), b);
+      return box;
+    }
     const draw = (all) => {
       box.replaceChildren(wrap((all ? items : items.slice(0, n)).map(render)));
       if (!all && items.length > n) {
@@ -666,11 +681,17 @@
 
   // ------------------------------------------------------------ routing
   const routes = { law, person, org, committee };
+  // After following a link, move focus to the new page's heading, so screen readers announce the page and
+  // keyboard users continue from its top. (Not on the first load: focus starts at the top of the document.)
+  let firstRoute = true;
   function route() {
     sug.replaceChildren();
     q.value = '';
     render();
     window.scrollTo(0, 0);
+    const h = view.querySelector('h2');
+    if (h && !firstRoute) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
+    firstRoute = false;
   }
   function render() {
     const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));

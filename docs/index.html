@@ -59,6 +59,10 @@
   .bar { flex: none; inline-size: 5em; block-size: .7em; border-radius: 2px;
     background: linear-gradient(to right, var(--primary) var(--w), var(--track) var(--w)); }
   td.num { font-variant-numeric: tabular-nums; }
+  /* Forced colours (e.g. Windows high contrast) drop background images, which would hide the bar's fill. */
+  @media (forced-colors: active) {
+    .bar { forced-color-adjust: none; border: 1px solid CanvasText; background: linear-gradient(to right, CanvasText var(--w), Canvas var(--w)); }
+  }
   button.more { font: inherit; margin: 6px 0; padding: 4px 12px; border:1px solid var(--border); border-radius: 6px; background: var(--card); color: inherit; cursor: pointer; }
   td:has(.meter) { white-space: nowrap; }
   .table-wrap { overflow-x: auto; }
@@ -79,7 +83,7 @@
     <ul id="suggest" aria-label="Search results"></ul>
   </header>
 
-  <section id="view" aria-live="polite"><p class="muted">Loading…</p></section>
+  <section id="view"><p class="muted">Loading…</p></section>
 
   <footer>
     <p class="note">Sources: <a href="https://www.fedlex.admin.ch">Fedlex</a> (act ↔ business, ordinance ↔ law),
@@ -90,6 +94,6 @@
       while a law was debated and as they are today; declared mandates and interests are always today's. <span id="gen"></span></p>
   </footer>
 </main>
-<script src="app.js?v=12"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>
