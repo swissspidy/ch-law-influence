@@ -99,8 +99,8 @@ def norm_business(pid: str) -> str | None:
 
 # Versioned: v3 adds acts not yet in force and chains of replacements, so a catalogue cached before is not reused.
 CATALOGUE = "fedlex_active_acts_v3.json"
-# Caches that must match the catalogue: links of the acts it selects, and XML of its upcoming acts.
-CATALOGUE_DEPENDENT = ("fedlex_act_business.json", "fedlex_first_xml_urls.json")
+# Caches that must match the catalogue: links of the acts it selects, and XML of its acts.
+CATALOGUE_DEPENDENT = ("fedlex_act_business.json", "fedlex_first_xml_urls.json", "fedlex_xml_urls.json")
 
 
 def fetch_active_acts(cache: Path) -> dict[str, dict]:
@@ -468,23 +468,37 @@ def keep_in_force(fallbacks: dict[str, str], direct: set[str], ordinances: set[s
     upcoming act that cannot be linked in a round keeps its predecessor, even if keeping one would have let
     another through.
 
-    The same goes for ordinances that the upcoming acts cut off: one that no longer reaches a business, but
-    cites an SR number whose act in force has a business of its own while the upcoming one does not, keeps
-    that act in force, through which it reached a business before.
+    The same goes for ordinances that the upcoming acts cut off: where one no longer reaches a business, an
+    SR number within the two steps it follows whose upcoming act has no business of its own keeps its act in
+    force, if the ordinance reaches a business through that act.
     """
-    keep: set[str] = set()
-    while True:
+    def state(keep: set[str]) -> tuple[set[str], dict[str, list[str]]]:
         # For each SR number, the act not shown there: the upcoming one where the act in force is kept, and
         # the other way round.
         hidden = {sr if sr in keep else key for sr, key in fallbacks.items()}
         linked = {k.removesuffix(PREV) for k in direct if k not in hidden}
-        view = {k.removesuffix(PREV): bases.get(k, []) for k in ordinances if k not in hidden}
+        return linked, {k.removesuffix(PREV): bases.get(k, []) for k in ordinances if k not in hidden}
+
+    keep: set[str] = set()
+    while True:
+        linked, view = state(keep)
         reached = {sr for sr in view if sr not in linked and ordinance_parents(sr, view, linked)}
         lost = {sr for sr in fallbacks if sr not in keep and sr not in linked and sr not in reached}
-        # Upcoming acts that cannot be linked are dealt with above, by keeping their own predecessor.
-        cut_off = [sr for sr in view if sr not in linked and sr not in reached and (sr not in fallbacks or sr in keep)]
-        lost |= {b for sr in cut_off for b in cited_bases(sr, view)
-                 if b in fallbacks and b not in keep and b not in linked and fallbacks[b] in direct}
+        if not lost:
+            # Ordinances shown that reach no business. (Upcoming acts that cannot be linked are dealt with
+            # above, by keeping their own predecessor.) Along the two steps ordinance_parents() follows, an SR
+            # number whose upcoming act has no business keeps its act in force if that lets one reach a business.
+            for sr in view:
+                if sr in linked or sr in reached or (sr in fallbacks and sr not in keep):
+                    continue
+                first = cited_bases(sr, view)
+                steps = first + [b for d in first if d not in linked for b in cited_bases(d, view)]
+                for b in dict.fromkeys(steps):
+                    if b in fallbacks and b not in keep | lost and b not in linked:
+                        trial_linked, trial_view = state(keep | lost | {b})
+                        if ordinance_parents(sr, trial_view, trial_linked):
+                            lost.add(b)
+                            break
         if not lost:
             return keep
         keep |= lost

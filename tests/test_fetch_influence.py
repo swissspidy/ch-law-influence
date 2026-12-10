@@ -383,6 +383,13 @@ def test_keep_in_force():
     assert fi.keep_in_force(fallbacks, {"Q", "B", "B" + P}, ordinances, bases) == set()
     # Where the act in force at B has no business either, keeping it would not help A.
     assert fi.keep_in_force(fallbacks, {"Q"}, ordinances | {"B" + P}, bases) == set()
+    # Two steps: A cites D, which cites B. The upcoming act at B has no business and reaches Q in one step, so
+    # D reaches Q in two, but A would need three: B keeps its act in force, which A reaches in two.
+    bases = {"A": ["D"], "D": ["B"], "B": ["Q"]}
+    assert fi.keep_in_force(fallbacks, {"Q", "B" + P}, {"A", "D", "B"}, bases) == {"B"}
+    # The act in force at B may itself reach a business only through what it cites: A still reaches it.
+    bases = {"A": ["B"], "B": ["C"], "C": ["Q"], "B" + P: ["R"]}
+    assert fi.keep_in_force(fallbacks, {"Q", "R"}, {"A", "B", "C", "B" + P}, bases) == {"B"}
 
 
 def test_act_record_names_replacements_shallowly():
