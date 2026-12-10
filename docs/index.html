@@ -34,179 +34,50 @@
   label { font-size:.9rem; }
   .v-yes { color: #15803d; font-weight: 600; } .v-no { color: var(--primary); font-weight: 600; }
   @media (prefers-color-scheme: dark) { .v-yes { color: #4ade80; } }
+  header h1 a { color: inherit; text-decoration: none; }
+  h2.title { font-size: 1.4rem; margin-top: 24px; }
+  h3 { font-size: 1rem; margin: 14px 0 6px; }
+  mark { background: var(--hl); color: var(--hl-fg); padding: 0 2px; }
+  #suggest a { display:block; padding:6px 12px; color: inherit; text-decoration: none; }
+  #suggest a:hover, #suggest a:focus-visible { background: var(--background); outline: 2px solid var(--primary); outline-offset:-2px; }
+  .pill.kind { min-width: 7.5em; text-align: center; color: var(--muted); }
+  .stats { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 16px 0; }
+  .stat { background: var(--card); border:1px solid var(--border); border-radius:8px; padding:10px 14px; display:flex; flex-direction:column; }
+  .stat strong { font-size: 1.5rem; line-height: 1.2; }
+  .stat small { color: var(--muted); }
+  .how { background: var(--card); border:1px solid var(--border); border-radius:8px; padding: 2px 16px; margin-top: 20px; }
+  .how ol { padding-left: 20px; }
+  .bar { display:inline-block; height: .7em; width: calc(var(--w) * 1.2); max-width: 120px; background: var(--primary); border-radius: 2px; vertical-align: baseline; opacity: .75; }
+  button.more { font: inherit; margin: 6px 0; padding: 4px 12px; border:1px solid var(--border); border-radius: 6px; background: var(--card); color: inherit; cursor: pointer; }
+  td:has(.bar) { white-space: nowrap; }
+  .table-wrap { overflow-x: auto; }
+  details.inline { display: inline; border: 0; background: none; margin: 0; }
+  details.inline summary { display: inline; padding: 0; color: var(--primary); }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <h1>Who oversees this law?</h1>
-    <p class="muted">For each Swiss federal act: the parliamentary businesses that enacted or amended it, the committees that
-      pre-consulted them, and those committees' <em>current</em> members with their declared mandates and access-badge holders.
+    <h1><a href="#/">Who oversees this law?</a></h1>
+    <p class="muted">For each Swiss federal act in force: the parliamentary committees that prepared it, their members
+      today, and those members' declared mandates, access-badge guests and final votes.
       <a href="https://github.com/swissspidy/ch-law-influence">Source on GitHub</a></p>
-    <p class="note">Sources: <a href="https://www.fedlex.admin.ch">Fedlex</a> (act ↔ business),
-      <a href="https://ws.parlament.ch/odata.svc/">Parliament OData</a> (business ↔ committee),
-      <a href="https://lobbywatch.ch">Lobbywatch.ch</a> (mandates, badges; CC BY-SA 4.0).
-      A declared interest is a disclosed fact, not evidence of improper influence. Members and interests are today's, not
-      those at the time of the debate. Final votes come from Parliament OData (National Council) and
-      <a href="https://openparldata.ch">OpenParlData.ch</a> (Council of States). <span id="gen"></span></p>
+    <label for="q">Search a law, member of parliament, committee or organisation</label>
+    <input id="q" type="search" placeholder="e.g. KVG, 832.10, Krankenversicherung, Helsana, SGK-N, a member's name" autocomplete="off">
+    <ul id="suggest" aria-label="Search results"></ul>
   </header>
 
-  <label for="q">Search an act by SR number, abbreviation or title</label>
-  <input id="q" type="search" placeholder="e.g. KVG, 832.10, Obligationenrecht" autocomplete="off">
-  <ul id="suggest" role="listbox"></ul>
+  <section id="view" aria-live="polite"><p class="muted">Loading…</p></section>
 
-  <section id="act" aria-live="polite"></section>
+  <footer>
+    <p class="note">Sources: <a href="https://www.fedlex.admin.ch">Fedlex</a> (act ↔ business, ordinance ↔ law),
+      <a href="https://ws.parlament.ch/odata.svc/">Parliament OData</a> (business ↔ committee, National Council votes),
+      <a href="https://openparldata.ch">OpenParlData.ch</a> (Council of States votes),
+      <a href="https://lobbywatch.ch">Lobbywatch.ch</a> (members, mandates, badges; CC BY-SA 4.0).
+      A declared interest is a disclosed fact, not evidence of improper influence. Members and interests are today's, not
+      those at the time of the debate. <span id="gen"></span></p>
+  </footer>
 </main>
-<script>
-(async () => {
-  const res = await fetch('data/influence.json');
-  const data = await res.json();
-  const acts = Object.values(data.acts);
-  const P = data.persons;
-  const $ = (s) => document.querySelector(s);
-  const el = (tag, attrs = {}, ...kids) => {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs)) {
-      if (k === 'class') e.className = v; else if (k === 'text') e.textContent = v; else e.setAttribute(k, v);
-    }
-    for (const k of kids) if (k != null) e.append(k);
-    return e;
-  };
-  $('#gen').textContent = `Generated ${data.generated_at.slice(0, 10)} from the Lobbywatch export of ${data.lobbywatch_export_date || 'unknown date'} · ${data.stats.acts} acts · ${data.stats.businesses} businesses.`;
-
-  const q = $('#q'), sug = $('#suggest');
-  q.addEventListener('input', () => {
-    const s = q.value.trim().toLowerCase();
-    sug.replaceChildren();
-    if (s.length < 2) return;
-    // Exact SR number or abbreviation first (so "OR" finds SR 220), then prefix, then substring matches.
-    const rank = (a) => {
-      const abbr = (a.abbr || '').toLowerCase();
-      if (a.sr === s || abbr === s) return 0;
-      if (a.sr.startsWith(s) || abbr.startsWith(s)) return 1;
-      if (abbr.includes(s) || (a.title || '').toLowerCase().includes(s)) return 2;
-      return -1;
-    };
-    acts.map(a => [rank(a), a]).filter(([r]) => r >= 0).sort((x, y) => x[0] - y[0]).map(([, a]) => a)
-      .slice(0, 30)
-      .forEach(a => {
-        const b = el('button', { type: 'button', text: `SR ${a.sr} — ${a.abbr ? a.abbr + ': ' : ''}${a.title}` });
-        b.addEventListener('click', () => { location.hash = a.sr; sug.replaceChildren(); });
-        sug.append(el('li', { role: 'option' }, b));
-      });
-  });
-
-  // Pre-1993 businesses have no Curia Vista record, so they come without a URL.
-  const bizLink = (url, number) => url ? el('a', { href: url, text: number }) : el('span', { text: number, title: 'No Curia Vista record' });
-  const COUNCIL = { NR: 'National Council', SR: 'Council of States' };
-  const DECISION = { yes: 'Yes', no: 'No', abstain: 'Abstained', absent: 'Did not vote', excused: 'Excused', resigned: 'Resigned', president: 'Presiding (no vote)' };
-  const tally = (c) => `${c.yes || 0} yes · ${c.no || 0} no · ${c.abstain || 0} abstain`;  // presiding member doesn't vote
-  const comp = (i) => i.compensation === 'amount' ? `CHF ${i.compensation_chf.toLocaleString('de-CH')} (${i.compensation_year})`
-    : i.compensation ? `${i.compensation} (${i.compensation_year})` : '';
-
-  function render(sr) {
-    const a = data.acts[sr];
-    const root = $('#act');
-    root.replaceChildren();
-    if (!a) return;
-    q.value = `${a.abbr || ''} ${a.sr}`.trim();
-    root.append(
-      el('h2', { text: `SR ${a.sr}${a.abbr ? ' · ' + a.abbr : ''}` }),
-      el('p', {}, el('a', { href: a.fedlex_url, text: a.title })),
-    );
-    if (a.based_on) {
-      // No business is linked to this act (mostly ordinances); its committees come from the law(s) its preamble cites.
-      const link = (p) => { const pa = data.acts[p]; return pa ? el('a', { href: `#${p}`, text: pa.abbr ? `${pa.abbr} (SR ${p})` : `SR ${p}` }) : el('span', { text: `SR ${p}` }); };
-      const list = (xs, to) => xs.forEach((p, i) => to.append(i ? (i === xs.length - 1 ? ' and ' : ', ') : '', link(p)));
-      const basis = el('p', {}, 'No parliamentary business is linked to this act directly. ');
-      if (a.cites) {
-        // Some cited acts are ordinances themselves: name what the preamble cites, then the laws reached.
-        basis.append('Its preamble cites ');
-        list(a.cites, basis);
-        basis.append('. Following those back, it rests on ');
-      } else {
-        basis.append('Its preamble names it as based on ');
-      }
-      list(a.based_on, basis);
-      basis.append(`. The committees below are the ones that handled ${a.based_on.length > 1 ? 'those laws' : 'that law'}.`);
-      root.append(basis);
-    } else {
-      root.append(el('h2', { text: 'Parliamentary businesses' }));
-    }
-    const bl = el('ul', { class: 'plain' });
-    a.businesses.forEach(b => {
-      const fv = el('ul', { class: 'plain muted' });
-      (b.final_votes || []).forEach(v => fv.append(el('li', { text:
-        `Final vote ${COUNCIL[v.council]} ${(v.date || '').slice(0, 10)}: ${tally(v.counts)} — ${v.bill || 'bill title not published'}` +
-        (v.attributed ? '' : ' (one of several bills in this business; may not concern this act)') })));
-      bl.append(el('li', {},
-        bizLink(b.url, b.number), ` ${b.title || '(no title)'} `,
-        ...b.committees.map(c => el('span', { class: 'pill', text: c })),
-        b.final_votes && b.final_votes.length ? fv : null));
-    });
-    root.append(bl);
-    // Every final vote on this act, for the per-member tables below.
-    const finals = a.businesses.flatMap(b => (b.final_votes || []).map(v => ({ ...v, number: b.number, url: b.url })));
-
-    a.committees.forEach(c => {
-      root.append(el('h2', { text: `${c.abbr} — ${c.name}` }),
-        el('p', { class: 'muted', text: `Pre-consulted ${c.businesses} business(es) on ${c.via ? 'SR ' + c.via : 'this act'}, last ${c.last_preconsultation || 'n/a'}. ` +
-          `${c.members.length} current members; ${c.sector_matched_interests} mandates in sectors this committee oversees (highlighted).` }));
-      const onlyMatch = el('input', { type: 'checkbox', id: `m-${c.abbr}` });
-      root.append(el('label', { for: `m-${c.abbr}` }, onlyMatch, ' only show mandates in this committee\'s sectors'));
-      const box = el('div');
-      root.append(box);
-      const draw = () => {
-        box.replaceChildren();
-        const ranked = c.members.map(id => P[id]).map(p => ({ p, m: p.interests.filter(i => i.sector_committees.includes(c.lw_id)) }))
-          .sort((x, y) => y.m.length - x.m.length);
-        ranked.forEach(({ p, m }) => {
-          const ints = onlyMatch.checked ? m : [...m, ...p.interests.filter(i => !m.includes(i))];
-          const t = el('table', {}, el('thead', {}, el('tr', {}, ...['Organisation', 'Role', 'Sector', 'Compensation'].map(h => el('th', { text: h })))));
-          const tb = el('tbody');
-          ints.forEach(i => tb.append(el('tr', { class: i.sector_committees.includes(c.lw_id) ? 'match' : '' },
-            el('td', { text: i.org || '' }), el('td', { text: [i.art, i.function].filter(Boolean).join(' / ') }),
-            el('td', { text: [i.sector, i.lobby_group].filter(Boolean).join(' › ') }), el('td', { text: comp(i) }))));
-          t.append(tb);
-          const mine = finals.filter(v => v.decisions[p.lobbywatch_id]);
-          const vt = el('table', {}, el('thead', {}, el('tr', {}, ...['Business', 'Bill', 'Council', 'Date', 'Vote'].map(h => el('th', { text: h })))));
-          const vb = el('tbody');
-          mine.forEach(v => {
-            const d = v.decisions[p.lobbywatch_id];
-            vb.append(el('tr', {}, el('td', {}, bizLink(v.url, v.number)), el('td', { text: (v.bill || '(title not published)') + (v.attributed ? '' : ' *') }),
-              el('td', { text: COUNCIL[v.council] }), el('td', { text: (v.date || '').slice(0, 10) }),
-              el('td', { class: d === 'yes' ? 'v-yes' : d === 'no' ? 'v-no' : '', text: DECISION[d] || d })));
-          });
-          vt.append(vb);
-          // Summary counts only votes clearly on this act's bill (see * in the table).
-          const sure = mine.filter(v => v.attributed);
-          const nYes = sure.filter(v => v.decisions[p.lobbywatch_id] === 'yes').length;
-          const nNo = sure.filter(v => v.decisions[p.lobbywatch_id] === 'no').length;
-          const badges = el('ul', { class: 'plain' });
-          p.badges.forEach(b => badges.append(el('li', {},
-            `${b.holder}${b.function ? ' (' + b.function + ')' : ''}${b.occupation ? ', ' + b.occupation : ''}`,
-            b.mandates.length ? el('span', { class: 'muted', text: ' — ' + b.mandates.map(x => x.org).filter(Boolean).join('; ') }) : null)));
-          box.append(el('details', {},
-            el('summary', {}, el('strong', { text: p.name }), ` ${p.party || ''} · ${p.canton || ''} · ${p.council || ''} — `,
-              el('span', { class: m.length ? 'pill match' : 'pill', text: `${m.length} in-sector` }),
-              el('span', { class: 'pill', text: `${p.interests.length} mandates` }),
-              el('span', { class: 'pill', text: `${p.badges.length} badges` }),
-              sure.length ? el('span', { class: 'pill', text: `final votes: ${nYes} yes · ${nNo} no · ${sure.length - nYes - nNo} other` }) : null),
-            el('div', {}, t,
-              el('h3', { text: 'Final votes on this act' }),
-              mine.length ? vt : el('p', { class: 'muted', text: 'No final vote on record while in office (or not yet in parliament).' }),
-              mine.some(v => !v.attributed) ? el('p', { class: 'muted', text: '* One of several bills in this business; it may not be the one that changed this act. Not counted in the summary.' }) : null,
-              el('h3', { text: 'Access badges' }), p.badges.length ? badges : el('p', { class: 'muted', text: 'None declared.' }),
-              el('p', { class: 'muted' }, el('a', { href: `https://daten.lobbywatch.ch/de/parlamentarier/${p.lobbywatch_id}`, text: 'Profile on Lobbywatch.ch' })))));
-        });
-      };
-      onlyMatch.addEventListener('change', draw);
-      draw();
-    });
-  }
-  window.addEventListener('hashchange', () => render(decodeURIComponent(location.hash.slice(1))));
-  render(decodeURIComponent(location.hash.slice(1)) || '832.10');
-})();
-</script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

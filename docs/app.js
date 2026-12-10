@@ -1,0 +1,418 @@
+// Who oversees this law? Client for docs/data/influence.json (see tools/fetch_influence.py).
+// Routes: #/ (overview), #/law/<SR>, #/person/<id>, #/org/<id>, #/committee/<number>. A bare #<SR> still works.
+(async () => {
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, attrs = {}, ...kids) => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null) continue;
+      if (k === 'class') e.className = v; else if (k === 'text') e.textContent = v; else e.setAttribute(k, v);
+    }
+    for (const k of kids.flat(Infinity)) if (k != null && k !== false) e.append(k);
+    return e;
+  };
+  const view = $('#view');
+  let data;
+  try {
+    data = await (await fetch('data/influence.json?v=2')).json();
+  } catch (e) {
+    view.replaceChildren(el('p', { text: `Could not load the data (${e.message}).` }));
+    return;
+  }
+  const { acts: A, persons: P, organisations: O, committees: C, businesses: B } = data;
+
+  // ------------------------------------------------------------ indexes
+  const lw2comm = {};                 // Lobbywatch committee id -> parliament committee number
+  const personComms = {};             // person id -> [committee number]
+  for (const [n, c] of Object.entries(C)) {
+    lw2comm[c.lw_id] = n;
+    for (const pid of c.members) (personComms[pid] ||= []).push(n);
+  }
+  const commActs = {};                // committee number -> [{sr, direct}]
+  for (const a of Object.values(A)) {
+    for (const c of a.committees) (commActs[c.number] ||= []).push({ sr: a.sr, direct: !c.via, businesses: c.businesses });
+  }
+  const orgMandates = {}, orgBadges = {};  // org id -> [{pid, interest}] / [{pid, badge}]
+  for (const [pid, p] of Object.entries(P)) {
+    for (const i of p.interests) (orgMandates[i.org_id] ||= []).push({ pid, i });
+    for (const b of p.badges) for (const m of b.mandates) (orgBadges[m.org_id] ||= []).push({ pid, b, m });
+  }
+  const voteActs = {};                // final vote id -> [{sr, attributed}]
+  for (const a of Object.values(A)) {
+    for (const b of a.businesses) for (const v of b.votes) (voteActs[v.id] ||= []).push({ sr: a.sr, attributed: v.attributed });
+  }
+  const dependents = {};              // law SR -> acts whose preamble leads to it
+  for (const a of Object.values(A)) for (const s of a.based_on || []) (dependents[s] ||= []).push(a.sr);
+
+  const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : undefined);  // ignore inherited keys like "toString"
+  const isPaid = (i) => i.compensation === 'paid' || i.compensation === 'amount';
+  const overseenBy = (i, n) => O[i.org_id].sector_committees.includes(C[n].lw_id);
+  const inSector = (p, n) => p.interests.filter(i => overseenBy(i, n));
+  const orgName = (id) => O[id]?.name || '(unnamed organisation)';
+  const actLabel = (sr) => { const a = A[sr]; return a ? `${a.abbr ? a.abbr + ' · ' : ''}SR ${sr}` : `SR ${sr}`; };
+  const fedlexUrl = (a) => a.fedlex_url;
+  const plural = (n, one, many = one + 's') => `${n.toLocaleString('de-CH')} ${n === 1 ? one : many}`;
+
+  // ------------------------------------------------------------ links & bits
+  const lawLink = (sr, text) => el('a', { href: `#/law/${sr}`, text: text || actLabel(sr) });
+  const personLink = (pid) => el('a', { href: `#/person/${pid}`, text: P[pid] ? P[pid].name : pid });
+  const orgLink = (id) => el('a', { href: `#/org/${id}`, text: orgName(id) });
+  const commLink = (n, long) => el('a', { href: `#/committee/${n}`, text: long ? `${C[n].abbr} — ${C[n].name}` : C[n].abbr, title: C[n].name });
+  const bizLink = (number) => {
+    const b = B[number];
+    return b && b.url ? el('a', { href: b.url, text: number }) : el('span', { text: number, title: 'No Curia Vista record' });
+  };
+  const pill = (text, cls, title) => el('span', { class: 'pill' + (cls ? ' ' + cls : ''), text, title });
+  const who = (p) => [p.party, p.canton, p.council].filter(Boolean).join(' · ');
+  const comp = (i) => i.compensation === 'amount' ? `CHF ${i.compensation_chf.toLocaleString('de-CH')} (${i.compensation_year})`
+    : i.compensation ? `${i.compensation} (${i.compensation_year})` : 'not declared';
+  const role = (x) => [x.art, x.function].filter(Boolean).join(' / ');
+  const COUNCIL = { NR: 'National Council', SR: 'Council of States' };
+  const DECISION = { yes: 'Yes', no: 'No', abstain: 'Abstained', absent: 'Did not vote', excused: 'Excused', resigned: 'Resigned', president: 'Presiding (no vote)' };
+  const tally = (c) => `${c.yes || 0} yes · ${c.no || 0} no · ${c.abstain || 0} abstain`;
+  const voteCell = (d) => el('td', { class: d === 'yes' ? 'v-yes' : d === 'no' ? 'v-no' : '', text: DECISION[d] || d });
+  const table = (heads, rows) => el('div', { class: 'table-wrap' }, el('table', {},
+    el('thead', {}, el('tr', {}, ...heads.map(h => el('th', { text: h })))),
+    el('tbody', {}, ...rows)));
+  const tr = (...cells) => el('tr', {}, ...cells.map(c => c instanceof Node && c.tagName === 'TD' ? c : el('td', {}, c)));
+  const stat = (n, label, sub) => el('div', { class: 'stat' }, el('strong', { text: typeof n === 'number' ? n.toLocaleString('de-CH') : n }), el('span', { text: label }), sub ? el('small', { text: sub }) : null);
+  // Shows the first `n` items, with a button for the rest.
+  const more = (items, n, render, wrap = (xs) => el('ul', { class: 'plain' }, ...xs)) => {
+    const box = el('div');
+    const draw = (all) => {
+      box.replaceChildren(wrap((all ? items : items.slice(0, n)).map(render)));
+      if (!all && items.length > n) {
+        const b = el('button', { type: 'button', class: 'more', text: `Show all ${items.length}` });
+        b.addEventListener('click', () => draw(true));
+        box.append(b);
+      }
+    };
+    draw(false);
+    return box;
+  };
+
+  // Members of the committees, how many hold a paid mandate in a sector the committee oversees.
+  const commStats = (n) => {
+    const c = C[n];
+    const members = c.members.filter(pid => P[pid]);
+    const withPaid = members.filter(pid => inSector(P[pid], n).some(isPaid));
+    return { members, withPaid, share: members.length ? withPaid.length / members.length : 0 };
+  };
+  const pct = (x) => `${Math.round(x * 100)}%`;
+
+  // ------------------------------------------------------------ search
+  const index = [
+    ...Object.values(A).map(a => ({ kind: 'Law', key: [a.sr, a.abbr || ''], text: a.title || '', label: `SR ${a.sr} — ${a.abbr ? a.abbr + ': ' : ''}${a.title}`, href: `#/law/${a.sr}`, weight: a.based_on ? 0.2 : 0 })),
+    ...Object.entries(P).map(([pid, p]) => ({ kind: 'Member', key: [p.name], text: p.name, label: `${p.name} (${who(p)})`, href: `#/person/${pid}`, weight: 0 })),
+    ...Object.entries(C).map(([n, c]) => ({ kind: 'Committee', key: [c.abbr], text: c.name, label: `${c.abbr} — ${c.name}`, href: `#/committee/${n}`, weight: 0 })),
+    ...Object.entries(O).map(([id, o]) => ({ kind: 'Organisation', key: [o.name || ''], text: [o.name, o.lobby_group].filter(Boolean).join(' '), label: `${o.name}${o.sector ? ' (' + o.sector + ')' : ''}`, href: `#/org/${id}`, weight: 0.1 + 0.9 / (1 + (orgMandates[id] || []).length + (orgBadges[id] || []).length) })),
+  ];
+  for (const it of index) { it.keyL = it.key.map(k => k.toLowerCase()); it.textL = it.text.toLowerCase(); }
+  const q = $('#q'), sug = $('#suggest');
+  const search = (s) => {
+    s = s.trim().toLowerCase();
+    if (s.length < 2) return [];
+    const words = s.split(/\s+/);
+    const rank = (it) => {
+      if (it.keyL.includes(s)) return 0;
+      if (it.keyL.some(k => k.startsWith(s))) return 1;
+      if (words.every(w => it.textL.includes(w) || it.keyL.some(k => k.includes(w)))) return 2 + it.weight;  // weight in [0, 1)
+      return -1;
+    };
+    return index.map(it => [rank(it), it]).filter(([r]) => r >= 0).sort((x, y) => x[0] - y[0]).slice(0, 40).map(([, it]) => it);
+  };
+  q.addEventListener('input', () => {
+    sug.replaceChildren(...search(q.value).map(it => el('li', {},
+      el('a', { href: it.href }, pill(it.kind, 'kind'), ' ', it.label))));
+  });
+  q.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { const first = sug.querySelector('a'); if (first) location.hash = first.getAttribute('href'); }
+    if (e.key === 'Escape') sug.replaceChildren();
+  });
+
+  // ------------------------------------------------------------ overview
+  function home() {
+    document.title = 'Who oversees this law?';
+    const comms = Object.keys(C).map(n => ({ n, ...commStats(n), laws: (commActs[n] || []).length }))
+      .sort((x, y) => y.share - x.share);
+    const orgs = Object.keys(O).map(id => ({
+      id, mps: new Set((orgMandates[id] || []).map(x => x.pid)),
+      badges: new Set((orgBadges[id] || []).map(x => x.pid)),
+    })).map(o => ({ ...o, reach: new Set([...o.mps, ...o.badges]).size }))
+      .sort((x, y) => y.reach - x.reach || y.mps.size - x.mps.size).slice(0, 15);
+    const sectors = {};
+    for (const p of Object.values(P)) for (const i of p.interests) {
+      const s = O[i.org_id].sector || 'Unclassified';
+      sectors[s] ||= { all: 0, paid: 0 };
+      sectors[s].all++;
+      if (isPaid(i)) sectors[s].paid++;
+    }
+    const sectorRows = Object.entries(sectors).sort((x, y) => y[1].paid - x[1].paid);
+    const maxPaid = sectorRows[0][1].paid;
+    const amended = Object.values(A).filter(a => !a.based_on).sort((x, y) => y.businesses.length - x.businesses.length).slice(0, 10);
+
+    view.replaceChildren(
+      el('section', { class: 'how' },
+        el('h2', { text: 'How to use this' }),
+        el('ol', {},
+          el('li', {}, 'Search for a law (e.g. ', lawLink('832.10', 'KVG'), ', ', lawLink('220', 'OR'), '), a member of parliament, a committee or an organisation.'),
+          el('li', {}, 'A law page shows the parliamentary committees that prepared it and their members today. ',
+            el('mark', { text: 'Highlighted' }), ' mandates are in a sector that committee oversees.'),
+          el('li', {}, 'Click a member to see all their mandates, badge guests and final votes; click an organisation to see which members it is tied to and which laws their committees handle.'))),
+      el('div', { class: 'stats' },
+        stat(data.stats.acts, 'laws and ordinances', `${data.stats.acts_via_basis.toLocaleString('de-CH')} through the laws they rest on`),
+        stat(data.stats.persons, 'members of parliament'),
+        stat(Object.keys(C).length, 'committees'),
+        stat(data.stats.organisations, 'organisations', 'with a mandate or badge link')),
+      el('h2', { text: 'Committees: how many members hold a paid mandate in the sectors they oversee' }),
+      el('p', { class: 'muted', text: 'Share of each committee\'s members with at least one paid mandate at an organisation that Lobbywatch files under a sector the committee oversees. That is a sector overlap, not a finding that a particular law affects the organisation. Economic committees score high partly because their sector (Wirtschaft) is broad.' }),
+      table(['Committee', 'Members', 'Paid in-sector', 'Share', 'Laws handled'], comms.map(c => tr(
+        commLink(c.n, true), String(c.members.length), String(c.withPaid.length),
+        el('td', {}, el('span', { class: 'bar', style: `--w:${pct(c.share)}` }), ' ', pct(c.share)),
+        String(c.laws)))),
+      el('h2', { text: 'Most connected organisations' }),
+      el('p', { class: 'muted', text: 'Members of parliament with a mandate there, or who gave an access badge to someone with a mandate there.' }),
+      table(['Organisation', 'Sector', 'Members with a mandate', 'Via a badge guest'], orgs.map(o => tr(
+        orgLink(o.id), O[o.id].sector || '', String(o.mps.size), String(o.badges.size)))),
+      el('h2', { text: 'Sectors by number of paid mandates' }),
+      table(['Sector', 'Paid mandates', 'All mandates'], sectorRows.map(([s, v]) => tr(
+        s, el('td', {}, el('span', { class: 'bar', style: `--w:${pct(v.paid / maxPaid)}` }), ' ', String(v.paid)), String(v.all)))),
+      el('h2', { text: 'Laws with the most parliamentary businesses' }),
+      el('p', { class: 'muted', text: 'Businesses that enacted or amended each law, as linked in Fedlex.' }),
+      el('ul', { class: 'plain' }, ...amended.map(a => el('li', {}, lawLink(a.sr), ` ${a.title} `, pill(plural(a.businesses.length, 'business', 'businesses'))))),
+    );
+  }
+
+  // ------------------------------------------------------------ law
+  function law(sr) {
+    const a = own(A, sr);
+    if (!a) return notFound(`No act with SR number ${sr} in the data.`);
+    document.title = `${actLabel(sr)} — Who oversees this law?`;
+    const comms = a.committees.filter(c => C[c.number]);
+    const members = new Set(comms.flatMap(c => C[c.number].members).filter(pid => P[pid]));
+    const paidIn = [...members].filter(pid => comms.some(c => C[c.number].members.includes(pid) && inSector(P[pid], c.number).some(isPaid)));
+    const sectorCount = {};
+    for (const c of comms) for (const pid of C[c.number].members) if (P[pid]) {
+      for (const i of inSector(P[pid], c.number)) { const s = O[i.org_id].lobby_group || O[i.org_id].sector; sectorCount[s] = (sectorCount[s] || 0) + 1; }
+    }
+    const topGroups = Object.entries(sectorCount).sort((x, y) => y[1] - x[1]).slice(0, 5);
+    const finals = a.businesses.flatMap(b => b.votes.map(v => ({ ...B[b.number].final_votes.find(f => f.id === v.id), attributed: v.attributed, number: b.number })));
+
+    const out = [
+      el('h2', { class: 'title', text: actLabel(sr) }),
+      el('p', {}, el('a', { href: fedlexUrl(a), text: a.title }), el('span', { class: 'muted', text: ' (Fedlex)' })),
+      el('div', { class: 'stats' },
+        stat(comms.length, comms.length === 1 ? 'committee' : 'committees', a.based_on ? 'handled the laws it rests on' : 'pre-consulted it'),
+        stat(members.size, 'members on them today'),
+        stat(paidIn.length, 'with a paid mandate', 'in a sector their committee oversees'),
+        stat(a.businesses.length || '—', a.based_on ? 'no business linked directly' : 'parliamentary businesses')),
+      topGroups.length ? el('p', {}, 'Interest groups most often behind these in-sector mandates: ', ...topGroups.flatMap(([g, n], i) => [i ? ', ' : '', el('strong', { text: g }), ` (${n})`])) : null,
+    ];
+    if (a.based_on) {
+      // No business is linked to this act (mostly ordinances); its committees come from the law(s) its preamble cites.
+      const list = (xs) => xs.flatMap((s, i) => [i ? (i === xs.length - 1 ? ' and ' : ', ') : '', A[s] ? lawLink(s) : `SR ${s}`]);
+      const p = el('p', { class: 'note' }, 'No parliamentary business is linked to this act directly. ',
+        // When some cited acts are ordinances themselves, name what the preamble cites, then the laws reached.
+        a.cites ? ['Its preamble cites ', list(a.cites), '. Following those back, it rests on '] : 'Its preamble names it as based on ',
+        list(a.based_on));
+      p.append(`. The committees below are the ones that handled ${a.based_on.length > 1 ? 'those laws' : 'that law'}.`);
+      out.push(p);
+    }
+    const deps = (dependents[sr] || []).sort((x, y) => x.localeCompare(y, 'de', { numeric: true }));
+    if (deps.length) {
+      out.push(el('details', {}, el('summary', {}, el('strong', { text: `${plural(deps.length, 'act')} based on this one` }),
+        el('span', { class: 'muted', text: ' (acts whose preamble leads here; they share the committees below)' })),
+        el('div', {}, more(deps, 30, (d) => el('li', {}, lawLink(d), ` ${A[d].title}`)))));
+    }
+    if (a.businesses.length) {
+      out.push(el('h2', { text: 'Parliamentary businesses' }),
+        more(a.businesses, 8, (ab) => {
+          const b = B[ab.number];
+          const fv = ab.votes.map(v => b.final_votes.find(f => f.id === v.id)).filter(Boolean);
+          return el('li', {}, bizLink(ab.number), ` ${b.title || '(no title)'} `, ...b.committees.map(c => pill(c)),
+            fv.length ? el('ul', { class: 'plain muted' }, ...fv.map((v, k) => el('li', { text:
+              `Final vote ${COUNCIL[v.council]} ${(v.date || '').slice(0, 10)}: ${tally(v.counts)} — ${v.bill || 'bill title not published'}` +
+              (ab.votes[k].attributed ? '' : ' (one of several bills in this business; may not concern this act)') }))) : null);
+        }));
+    }
+    for (const ac of comms) {
+      const n = ac.number, c = C[n];
+      const onlyMatch = el('input', { type: 'checkbox', id: `m-${n}`, checked: '' });
+      const box = el('div');
+      out.push(el('h2', {}, commLink(n, true)),
+        el('p', { class: 'muted', text: `Pre-consulted ${plural(ac.businesses, 'business', 'businesses')} on ${ac.via ? actLabel(ac.via) : 'this act'}, last ${ac.last_preconsultation || 'n/a'}. ${c.members.length} current members; ${c.sector_matched_interests} mandates in sectors this committee oversees.` }),
+        el('label', { for: `m-${n}` }, onlyMatch, ' only show mandates in this committee\'s sectors'), box);
+      const draw = () => {
+        const ranked = c.members.filter(pid => P[pid]).map(pid => ({ pid, p: P[pid], m: inSector(P[pid], n) }))
+          .sort((x, y) => y.m.filter(isPaid).length - x.m.filter(isPaid).length || y.m.length - x.m.length);
+        box.replaceChildren(...ranked.map(({ pid, p, m }) => {
+          const ints = onlyMatch.checked ? m : [...m, ...p.interests.filter(i => !m.includes(i))];
+          const mine = finals.filter(v => v.decisions && v.decisions[pid]);
+          const sure = mine.filter(v => v.attributed);
+          const nYes = sure.filter(v => v.decisions[pid] === 'yes').length, nNo = sure.filter(v => v.decisions[pid] === 'no').length;
+          const paid = m.filter(isPaid).length;
+          return el('details', {},
+            el('summary', {}, el('strong', { text: p.name }), ` ${who(p)} `,
+              pill(`${m.length} in-sector`, m.length ? 'match' : ''), paid ? pill(`${paid} paid`, 'match') : null,
+              pill(`${p.interests.length} mandates`), p.badges.length ? pill(`${p.badges.length} badges`) : null,
+              sure.length ? pill(`final votes: ${nYes} yes · ${nNo} no · ${sure.length - nYes - nNo} other`) : null),
+            el('div', {},
+              ints.length ? table(['Organisation', 'Role', 'Sector', 'Compensation'], ints.map(i => el('tr', { class: overseenBy(i, n) ? 'match' : '' },
+                el('td', {}, orgLink(i.org_id)), el('td', { text: role(i) }),
+                el('td', { text: [O[i.org_id].sector, O[i.org_id].lobby_group].filter(Boolean).join(' › ') }), el('td', { text: comp(i) }))))
+                : el('p', { class: 'muted', text: onlyMatch.checked ? 'No mandate in this committee\'s sectors.' : 'No mandates declared.' }),
+              mine.length ? el('div', {}, el('h3', { text: 'Final votes on this act' }),
+                table(['Business', 'Bill', 'Council', 'Date', 'Vote'], mine.map(v => tr(bizLink(v.number), (v.bill || '(title not published)') + (v.attributed ? '' : ' *'),
+                  COUNCIL[v.council], (v.date || '').slice(0, 10), voteCell(v.decisions[pid])))),
+                mine.some(v => !v.attributed) ? el('p', { class: 'muted', text: '* One of several bills in this business; it may not be the one that changed this act. Not counted in the summary.' }) : null) : null,
+              el('p', {}, el('a', { href: `#/person/${pid}`, text: `All about ${p.name} →` }))));
+        }));
+      };
+      onlyMatch.addEventListener('change', draw);
+      draw();
+    }
+    view.replaceChildren(...out);
+  }
+
+  // ------------------------------------------------------------ person
+  const actList = (xs, prefix) => {
+    if (!xs.length) return null;
+    const links = xs.map(x => lawLink(x.sr));
+    const join = (ls) => ls.flatMap((l, k) => [k ? ', ' : '', l]);
+    return el('div', { class: 'muted' }, prefix, join(links.slice(0, 6)), links.length > 6
+      ? el('details', { class: 'inline' }, el('summary', { text: `+${links.length - 6} more` }), join(links.slice(6))) : null);
+  };
+  function person(pid) {
+    const p = own(P, pid);
+    if (!p) return notFound('No such member of parliament in the data.');
+    document.title = `${p.name} — Who oversees this law?`;
+    const comms = personComms[pid] || [];
+    const overseen = (i) => comms.some(n => overseenBy(i, n));
+    const bySector = {};
+    for (const i of p.interests) (bySector[O[i.org_id].sector || 'Unclassified'] ||= []).push(i);
+    // Final votes this member cast, with the acts each concerns.
+    const votes = [];
+    for (const [number, b] of Object.entries(B)) for (const v of b.final_votes) {
+      // Only votes tied to an act in the data; a business can also hold votes on unrelated bills.
+      if (v.decisions[pid] && voteActs[v.id]) votes.push({ ...v, number, title: b.title, acts: voteActs[v.id] });
+    }
+    votes.sort((x, y) => (y.date || '').localeCompare(x.date || ''));
+    const yes = votes.filter(v => v.decisions[pid] === 'yes').length, no = votes.filter(v => v.decisions[pid] === 'no').length;
+
+    view.replaceChildren(
+      el('h2', { class: 'title', text: p.name }),
+      el('p', {}, `${who(p)} · `, el('a', { href: `https://daten.lobbywatch.ch/de/parlamentarier/${p.lobbywatch_id}`, text: 'Lobbywatch' }),
+        p.person_number ? [' · ', el('a', { href: `https://www.parlament.ch/de/biografie?CouncillorId=${p.person_number}`, text: 'parlament.ch' })] : null),
+      el('div', { class: 'stats' },
+        stat(p.interests.length, 'declared mandates', `${p.interests.filter(isPaid).length} paid`),
+        stat(p.interests.filter(overseen).length, 'in sectors their committees oversee'),
+        stat(p.badges.length, 'access badges given'),
+        stat(votes.length, 'final votes on record', `${yes} yes · ${no} no`)),
+      el('h2', { text: 'Committees' }),
+      comms.length ? el('ul', { class: 'plain' }, ...comms.map(n => el('li', {}, commLink(n, true),
+        ` — ${plural((commActs[n] || []).filter(x => x.direct).length, 'law')} it pre-consulted; ${inSector(p, n).length} of these mandates are in its sectors`)))
+        : el('p', { class: 'muted', text: 'Not on a committee linked to an act in force.' }),
+      el('h2', { text: 'Mandates by sector' }),
+      p.interests.length ? el('div', {}, ...Object.entries(bySector).sort((x, y) => y[1].length - x[1].length).map(([s, is]) =>
+        el('details', { open: is.some(overseen) ? '' : null },
+          el('summary', {}, el('strong', { text: s }), ' ', pill(String(is.length)), is.some(overseen) ? pill('oversees', 'match', 'One of their committees oversees this sector') : null),
+          el('div', {}, table(['Organisation', 'Role', 'Interest group', 'Compensation', 'Since'], is.map(i => el('tr', { class: overseen(i) ? 'match' : '' },
+            el('td', {}, orgLink(i.org_id)), el('td', { text: role(i) }), el('td', { text: O[i.org_id].lobby_group || '' }),
+            el('td', { text: comp(i) }), el('td', { text: (i.since || '').slice(0, 4) })))))))) : el('p', { class: 'muted', text: 'No mandates declared.' }),
+      el('h2', { text: 'Access badges' }),
+      p.badges.length ? el('ul', { class: 'plain' }, ...p.badges.map(b => el('li', {},
+        el('strong', { text: b.holder }), `${b.function ? ' (' + b.function + ')' : ''}${b.occupation ? ', ' + b.occupation : ''}`,
+        b.mandates.length ? el('div', { class: 'muted' }, 'Mandates: ', ...b.mandates.flatMap((m, k) => [k ? '; ' : '', orgLink(m.org_id)])) : null)))
+        : el('p', { class: 'muted', text: 'None declared.' }),
+      el('h2', { text: 'Final votes' }),
+      votes.length ? more(votes, 15, (v) => tr(bizLink(v.number), el('td', {}, v.bill || v.title || '(title not published)',
+        actList(v.acts.filter(x => x.attributed), ''), actList(v.acts.filter(x => !x.attributed), 'Possibly (one of several bills in this business): ')),
+      COUNCIL[v.council], (v.date || '').slice(0, 10), voteCell(v.decisions[pid])),
+      (rows) => table(['Business', 'Bill and the acts it concerns', 'Council', 'Date', 'Vote'], rows))
+        : el('p', { class: 'muted', text: 'No final vote on a linked act while in office.' }),
+    );
+  }
+
+  // ------------------------------------------------------------ organisation
+  function org(id) {
+    const o = own(O, id);
+    if (!o) return notFound('No such organisation in the data (only those tied to a sitting member are included).');
+    document.title = `${orgName(id)} — Who oversees this law?`;
+    const ms = orgMandates[id] || [], bs = orgBadges[id] || [];
+    const comms = o.sector_committees.map(k => lw2comm[k]).filter(Boolean);
+    const ties = new Set([...ms.map(x => x.pid), ...bs.map(x => x.pid)]);
+    const laws = [...new Map(comms.flatMap(n => (commActs[n] || []).filter(x => x.direct)).map(x => [x.sr, x])).values()]
+      .sort((x, y) => A[y.sr].businesses.length - A[x.sr].businesses.length);
+    view.replaceChildren(
+      el('h2', { class: 'title', text: orgName(id) }),
+      el('p', {}, [o.sector, o.lobby_group].filter(Boolean).join(' › ') || 'No sector assigned', ' · ',
+        el('a', { href: `https://daten.lobbywatch.ch/de/organisation/${id}`, text: 'Lobbywatch' }),
+        o.uid ? ` · UID ${o.uid}` : null),
+      el('div', { class: 'stats' },
+        stat(new Set(ms.map(x => x.pid)).size, 'members with a mandate', `${ms.filter(x => isPaid(x.i)).length} paid`),
+        stat(new Set(bs.map(x => x.pid)).size, 'members via a badge guest'),
+        stat(comms.length, 'committees oversee its sector'),
+        stat(laws.length, 'laws those committees pre-consulted')),
+      el('h2', { text: 'Members of parliament with a mandate' }),
+      ms.length ? el('p', { class: 'muted' }, el('mark', { text: 'Highlighted' }), ' committees oversee this organisation\'s sector.') : null,
+      ms.length ? table(['Member', 'Role', 'Compensation', 'Committees'], ms.map(({ pid, i }) => tr(
+        personLink(pid), role(i), comp(i),
+        el('td', {}, ...(personComms[pid] || []).flatMap((n, k) => [k ? ' ' : '', comms.includes(n) ? el('mark', {}, commLink(n)) : commLink(n)]))))) : el('p', { class: 'muted', text: 'None.' }),
+      el('h2', { text: 'Through access badges' }),
+      bs.length ? table(['Member', 'Badge holder', 'Holder\'s role here'], bs.map(({ pid, b, m }) => tr(
+        personLink(pid), `${b.holder}${b.function ? ' (' + b.function + ')' : ''}`, role(m)))) : el('p', { class: 'muted', text: 'None.' }),
+      el('h2', { text: 'Committees that oversee its sector' }),
+      comms.length ? el('ul', { class: 'plain' }, ...comms.map(n => {
+        const tied = C[n].members.filter(pid => ties.has(pid));
+        return el('li', {}, commLink(n, true), tied.length ? [' — tied members on it: ', ...tied.flatMap((pid, k) => [k ? ', ' : '', personLink(pid)])] : el('span', { class: 'muted', text: ' — no tied member on it' }));
+      })) : el('p', { class: 'muted', text: 'Lobbywatch assigns no committee to this organisation\'s sector.' }),
+      laws.length ? el('div', {}, el('h2', { text: 'Laws those committees pre-consulted' }),
+        el('p', { class: 'muted', text: 'Sorted by number of linked parliamentary businesses. Each law\'s page lists the ordinances based on it.' }),
+        more(laws, 20, (x) => el('li', {}, lawLink(x.sr), ` ${A[x.sr].title}`))) : null,
+    );
+  }
+
+  // ------------------------------------------------------------ committee
+  function committee(n) {
+    const c = own(C, n);
+    if (!c) return notFound('No such committee in the data.');
+    document.title = `${c.abbr} — Who oversees this law?`;
+    const s = commStats(n);
+    const laws = (commActs[n] || []).filter(x => x.direct).sort((x, y) => y.businesses - x.businesses);
+    const ranked = s.members.map(pid => ({ pid, m: inSector(P[pid], n) }))
+      .sort((x, y) => y.m.filter(isPaid).length - x.m.filter(isPaid).length || y.m.length - x.m.length);
+    view.replaceChildren(
+      el('h2', { class: 'title', text: `${c.abbr} — ${c.name}` }),
+      el('div', { class: 'stats' },
+        stat(s.members.length, 'members'), stat(s.withPaid.length, 'with a paid in-sector mandate', pct(s.share)),
+        stat(laws.length, 'laws pre-consulted'), stat((commActs[n] || []).length - laws.length, 'ordinances based on them')),
+      el('h2', { text: 'Members' }),
+      table(['Member', 'Party', 'Mandates in sectors this committee oversees'], ranked.map(({ pid, m }) => tr(
+        personLink(pid), P[pid].party || '',
+        el('td', {}, ...m.flatMap((i, k) => [k ? '; ' : '', orgLink(i.org_id), isPaid(i) ? ' (paid)' : '']))))),
+      el('h2', { text: 'Laws it pre-consulted' }),
+      more(laws, 25, (x) => el('li', {}, lawLink(x.sr), ` ${A[x.sr].title} `, pill(plural(x.businesses, 'business', 'businesses')))),
+    );
+  }
+
+  function notFound(msg) {
+    view.replaceChildren(el('p', { text: msg }), el('p', {}, el('a', { href: '#/', text: 'Back to the overview' })));
+  }
+
+  // ------------------------------------------------------------ routing
+  const routes = { law, person, org, committee };
+  function route() {
+    sug.replaceChildren();
+    q.value = '';
+    const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
+    const [kind, ...rest] = h.split('/');
+    if (!h) home();
+    else if (Object.hasOwn(routes, kind)) routes[kind](rest.join('/'));
+    else if (own(A, h)) law(h);  // legacy #832.10 links
+    else notFound('Page not found.');
+    window.scrollTo(0, 0);
+  }
+  $('#gen').textContent = `Generated ${data.generated_at.slice(0, 10)} from the Lobbywatch export of ${data.lobbywatch_export_date || 'unknown date'}.`;
+  window.addEventListener('hashchange', route);
+  route();
+})();

@@ -104,19 +104,35 @@ def test_fetch_active_acts_status_and_dates(tmp_path):
 def test_committed_data_shape():
     data = json.loads((ROOT / "docs" / "data" / "influence.json").read_text(encoding="utf-8"))
     assert data["license"].startswith("CC BY-SA 4.0")
-    for act in data["acts"].values():
+    acts, biz, comms = data["acts"], data["businesses"], data["committees"]
+    persons, orgs = data["persons"], data["organisations"]
+    vote_ids = {v["id"] for b in biz.values() for v in b["final_votes"]}
+    for act in acts.values():
         assert act["fedlex_url"].startswith("https://www.fedlex.admin.ch/eli/")
         if "cites" in act:
             assert act["sr"] not in act["cites"] and act["cites"] != act["based_on"]
         for parent in act.get("based_on", []):
-            assert parent in data["acts"] and "based_on" not in data["acts"][parent]
+            assert parent in acts and "based_on" not in acts[parent]
             assert not act["businesses"]
         for b in act["businesses"]:
-            assert b["url"] is None or b["url"].startswith("https://www.parlament.ch/")
-            for v in b["final_votes"]:
-                assert v["council"] in ("NR", "SR") and isinstance(v["attributed"], bool)
-                assert set(v["decisions"].values()) <= {
-                    "yes", "no", "abstain", "absent", "excused", "resigned", "president"}
+            assert b["number"] in biz
+            assert all(v["id"] in vote_ids and isinstance(v["attributed"], bool) for v in b["votes"])
+        for c in act["committees"]:
+            assert c["number"] in comms and (c.get("via") is None or c["via"] in act["based_on"])
+    for b in biz.values():
+        assert b["url"] is None or b["url"].startswith("https://www.parlament.ch/")
+        for v in b["final_votes"]:
+            assert v["council"] in ("NR", "SR")
+            assert set(v["decisions"]) <= set(persons)
+            assert set(v["decisions"].values()) <= {
+                "yes", "no", "abstain", "absent", "excused", "resigned", "president"}
+    for c in comms.values():
+        assert set(c["members"]) <= set(persons)
+    # Every organisation a mandate or badge refers to is in the table, and nothing else.
+    refs = {i["org_id"] for p in persons.values() for i in p["interests"]} | {
+        m["org_id"] for p in persons.values() for b in p["badges"] for m in b["mandates"]}
+    assert refs == set(orgs)
+    assert data["stats"]["organisations"] == len(orgs) and data["stats"]["persons"] == len(persons)
 
 
 KVV_PREAMBLE = (
@@ -170,8 +186,10 @@ def test_fetch_preambles_retries_truncated_range(tmp_path, monkeypatch):
     calls = []
 
     class Resp:
-        def __init__(self, body, length):
-            self.body, self.headers = body, {"Content-Length": str(length)}
+        def __init__(self, body, length, total=None):
+            self.status = 206
+            self.body, self.headers = body, {"Content-Length": str(length),
+                                             "Content-Range": f"bytes 0-{length - 1}/{total or len(full)}"}
         def __enter__(self):
             return self
         def __exit__(self, *a):
@@ -192,9 +210,13 @@ def test_fetch_preambles_retries_truncated_range(tmp_path, monkeypatch):
     no_pre = ("<akn>" + "ü" * 40000).encode()[:65536]
     def short_file(req, timeout):
         body = no_pre if req.get_header("Range") == "bytes=0-65535" else no_pre + b"<body/>"
-        return Resp(body, len(body))  # a 206 advertises the length of the part it sends
+        return Resp(body, len(body), total=len(no_pre) + 7)
     monkeypatch.setattr(fi._filestore, "open", short_file)
-    assert fi.fetch_preambles({"2.0": url}, tmp_path)["2.0"] == ""
+    assert fi.fetch_preambles({"2.0": fi.FEDLEX_FILESTORE + "y.xml"}, tmp_path)["2.0"] == ""
+    # The cache is keyed by XML URL: a new consolidation of an act is fetched again.
+    assert fi.fetch_preambles({"1.0": url}, tmp_path) == {"1.0": "<preamble>p</preamble>"}
+    assert set(json.loads((tmp_path / "fedlex_preambles_by_url.json").read_text(encoding="utf-8"))) == {
+        url, fi.FEDLEX_FILESTORE + "y.xml"}
 
 
 def test_filestore_redirects_stay_on_fedlex():
@@ -203,3 +225,27 @@ def test_filestore_redirects_stay_on_fedlex():
     assert h.redirect_request(req, None, 302, "", {}, fi.FEDLEX_FILESTORE + "b.xml").full_url.endswith("b.xml")
     with pytest.raises(fi.urllib.error.HTTPError):
         h.redirect_request(req, None, 302, "", {}, "https://example.org/b.xml")
+
+
+def test_file_size():
+    assert fi.file_size(206, {"Content-Range": "bytes 0-65535/123456"}) == 123456
+    assert fi.file_size(206, {"Content-Range": "bytes 0-65535/*"}) is None
+    assert fi.file_size(200, {"Content-Length": "500"}) == 500
+    assert fi.file_size(200, {}) is None
+
+
+def test_short_partial_response_is_not_cached_as_no_preamble(tmp_path, monkeypatch):
+    class Resp:
+        status = 206
+        headers = {"Content-Length": "100", "Content-Range": "bytes 0-99/1000000"}
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self, n):
+            return b"<akn>" + b"x" * 95  # complete as advertised, but only part of the file
+
+    monkeypatch.setattr(fi._filestore, "open", lambda req, timeout: Resp())
+    with pytest.raises(SystemExit):
+        fi.fetch_preambles({"3.0": fi.FEDLEX_FILESTORE + "z.xml"}, tmp_path)
+    assert json.loads((tmp_path / "fedlex_preambles_by_url.json").read_text(encoding="utf-8")) == {}

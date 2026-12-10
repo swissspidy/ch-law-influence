@@ -8,6 +8,14 @@ For each Swiss federal act in force, this lists:
 
 **Site:** https://swissspidy.github.io/ch-law-influence/ (deployed from `docs/` by [`pages.yml`](.github/workflows/pages.yml))
 
+The site has a page for each:
+- **law**: committees that prepared it, their members ranked by paid mandates in the sectors the committee oversees, and their final votes;
+- **member of parliament**: committees, mandates grouped by sector, access-badge guests, and every final vote on a linked act;
+- **organisation**: members with a mandate there or a badge guest from there, the committees overseeing its sector, and the laws those committees handled;
+- **committee**: members and the laws it pre-consulted.
+
+The overview ranks committees by the share of members holding a paid mandate in the sectors they oversee, and lists the most connected organisations and the sectors with the most paid mandates.
+
 This grew out of [lean-ch-law](https://github.com/swissspidy/lean-ch-law), a formal verification of Swiss federal law. It is a separate project because its goal, data licence and update cadence are different.
 
 ## How the data is joined
@@ -36,6 +44,8 @@ python3 tools/fetch_influence.py            # uses the cache in data/influence/
 python3 tools/fetch_influence.py --refresh  # refetch everything
 python3 -m pytest -q tests                  # offline tests
 ```
+
+`influence.json` holds `acts`, `businesses`, `committees`, `persons` (every sitting member) and `organisations` tables that refer to each other by key, so that each record appears once.
 
 Only the Python standard library is needed (pytest for the tests). A workflow regenerates the data every week, after Lobbywatch publishes its export, and commits it when something changed.
 
