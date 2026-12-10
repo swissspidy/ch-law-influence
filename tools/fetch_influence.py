@@ -195,7 +195,7 @@ SELECT ?id ?type ?doc ?title WHERE {
         c, kind = out.get(r["id"]), kinds[r["type"].rsplit("#", 1)[1]]
         if c is None or (kind == "addressees" and r["title"] != "Adressatenliste"):
             continue
-        if kind == "result" and not re.match(r"(Ergebnis)?[Bb]ericht", r["title"]):
+        if kind == "result" and not re.match(r"(ZSV )?(Ergebniss?|Anh[oö]rungs)?[Bb]ericht|Auswertung$|Ergebnis$", r["title"]):
             continue
         c.setdefault("docs", {}).setdefault(kind, filestore_pdf(r["doc"]))
     path.write_text(json.dumps(out, ensure_ascii=False, indent=0), encoding="utf-8")
