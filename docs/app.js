@@ -29,6 +29,17 @@
   const finalVotes = (n) => details?.final_votes[n] || [];
   // Shown in place of the votes and consultations until the second file arrives.
   const pending = (what) => el('p', { class: 'muted', text: detailsError ? `Could not load the ${what} (${detailsError}).` : `Loading the ${what}…` });
+  // later(fn): the nodes fn() returns, drawn now and again once the second file has arrived (or failed),
+  // so only the parts that need it change and the rest of the page keeps its state.
+  const refills = [];
+  const settled = () => details || detailsError;
+  const later = (fn) => {
+    const box = el('div', { class: 'later' });
+    const fill = () => box.replaceChildren(...[fn()].flat(Infinity).filter(x => x != null && x !== false));
+    fill();
+    if (!settled()) refills.push(() => box.isConnected && fill());
+    return box;
+  };
 
   // ------------------------------------------------------------ indexes
   const lw2comm = {};                 // Lobbywatch committee id -> parliament committee number
@@ -345,7 +356,7 @@
     const debates = comms.map(c => ({ n: c.number, ...debate((c.via ? A[c.via] : a).businesses.map(b => b.number), c.number) }));
     const thenAll = new Set(debates.flatMap(d => d.members));
     const stillAll = [...thenAll].filter(m => pnum2pid[m]);
-    const finals = a.businesses.flatMap(b => b.votes.map(v => ({ ...finalVotes(b.number).find(f => f.id === v.id), attributed: v.attributed, number: b.number })));
+    const finals = () => a.businesses.flatMap(b => b.votes.map(v => ({ ...finalVotes(b.number).find(f => f.id === v.id), attributed: v.attributed, number: b.number })));
 
     const out = [
       el('h2', { class: 'title', text: actLabel(sr) }),
@@ -377,28 +388,30 @@
     }
     if (a.businesses.length) {
       out.push(el('h2', { text: 'Parliamentary businesses' }),
+        a.businesses.some(ab => ab.votes.length) ? later(() => details ? null : pending('final votes')) : null,
         more(a.businesses, 8, (ab) => {
           const b = B[ab.number];
-          const fv = ab.votes.map(v => finalVotes(ab.number).find(f => f.id === v.id)).filter(Boolean);
-          return el('li', {}, bizLink(ab.number), ` ${b.title || '(no title)'} `, ...b.committees.map(c => pill(c)),
-            fv.length ? el('ul', { class: 'plain muted' }, ...fv.map((v, k) => el('li', { text:
+          return el('li', {}, bizLink(ab.number), ` ${b.title || '(no title)'} `, ...b.committees.map(c => pill(c)), later(() => {
+            const fv = ab.votes.map(v => finalVotes(ab.number).find(f => f.id === v.id)).filter(Boolean);
+            return fv.length ? el('ul', { class: 'plain muted' }, ...fv.map((v, k) => el('li', { text:
               `Final vote ${COUNCIL[v.council]} ${(v.date || '').slice(0, 10)}: ${tally(v.counts)} — ${v.bill || 'bill title not published'}` +
-              (ab.votes[k].attributed ? '' : ' (one of several bills in this business; may not concern this act)') }))) : null);
+              (ab.votes[k].attributed ? '' : ' (one of several bills in this business; may not concern this act)') }))) : null;
+          }));
         }));
     }
-    const cons = (a.consultations || []).map(id => ({ id, ...details?.consultations[id] }))
-      // Newest first; announced ones that have not opened go last.
-      .sort((x, y) => (y.start || '').localeCompare(x.start || ''));
-    if (cons.length && !details) out.push(el('h2', { text: 'Public consultations' }), pending('consultations'));
-    else if (cons.length) {
+    if ((a.consultations || []).length) out.push(el('h2', { text: 'Public consultations' }), later(() => {
+      if (!details) return pending('consultations');
+      const cons = a.consultations.map(id => ({ id, ...details.consultations[id] }))
+        // Newest first; announced ones that have not opened go last.
+        .sort((x, y) => (y.start || '').localeCompare(x.start || ''));
       const DOCS = [['addressees', 'who was invited'], ['submissions', 'submissions'], ['result', 'result report (lists who answered)']];
-      out.push(el('h2', { text: 'Public consultations' }),
+      return [
         el('p', { class: 'muted', text: 'Before a change goes to parliament, the government or a committee asks cantons, parties and interest groups for their views (Vernehmlassung). Who was invited and who answered is in each consultation\'s documents (PDF).' }),
         more(cons, 6, (c) => el('li', {},
           c.url ? el('a', { href: c.url, text: c.title || c.id }) : el('span', { text: c.title || c.id }),
           el('div', { class: 'muted' }, c.start ? `${c.start} – ${c.end || '?'}` : 'announced, not opened', c.by ? ` · ${c.by}` : '',
-            ...DOCS.filter(([k]) => c.docs?.[k] && webUrl(c.docs[k])).flatMap(([k, label]) => [' · ', el('a', { href: webUrl(c.docs[k]), text: label })])))));
-    }
+            ...DOCS.filter(([k]) => c.docs?.[k] && webUrl(c.docs[k])).flatMap(([k, label]) => [' · ', el('a', { href: webUrl(c.docs[k]), text: label })]))))];
+    }));
     for (const ac of comms) {
       const n = ac.number, c = C[n];
       const onlyMatch = el('input', { type: 'checkbox', id: `m-${n}`, checked: '' });
@@ -411,15 +424,17 @@
         el('p', { class: 'muted', text: `${c.sector_matched_interests} of their mandates are in sectors this committee oversees.` }),
         el('label', { for: `m-${n}` }, onlyMatch, ' only show mandates in this committee\'s sectors'), box);
       const draw = () => {
+        const open = new Set([...box.querySelectorAll(':scope > details[open]')].map(d => d.dataset.pid));  // keep what the reader opened
+        const fin = finals();
         const ranked = c.members.filter(pid => P[pid]).map(pid => ({ pid, p: P[pid], m: inSector(P[pid], n) }))
           .sort((x, y) => y.m.filter(isPaid).length - x.m.filter(isPaid).length || y.m.length - x.m.length);
         box.replaceChildren(...ranked.map(({ pid, p, m }) => {
           const ints = onlyMatch.checked ? m : [...m, ...p.interests.filter(i => !m.includes(i))];
-          const mine = finals.filter(v => v.decisions && v.decisions[pid]);
+          const mine = fin.filter(v => v.decisions && v.decisions[pid]);
           const sure = mine.filter(v => v.attributed);
           const nYes = sure.filter(v => v.decisions[pid] === 'yes').length, nNo = sure.filter(v => v.decisions[pid] === 'no').length;
           const paid = m.filter(isPaid).length;
-          return el('details', {},
+          return el('details', { 'data-pid': pid, open: open.has(pid) ? '' : null },
             el('summary', {}, el('strong', { text: p.name }), ` ${who(p)} `,
               pill(`${m.length} in-sector`, m.length ? 'match' : ''), paid ? pill(`${paid} paid`, 'match') : null,
               pill(`${p.interests.length} mandates`), p.badges.length ? pill(`${p.badges.length} badges`) : null,
@@ -438,6 +453,7 @@
       };
       onlyMatch.addEventListener('change', draw);
       draw();
+      if (!settled()) refills.push(() => box.isConnected && draw());  // add their final votes once loaded
     }
     show(...out);
   }
@@ -486,18 +502,19 @@
     const overseen = (i) => comms.some(n => overseenBy(i, n));
     const bySector = {};
     for (const i of p.interests) (bySector[O[i.org_id].sector || 'Unclassified'] ||= []).push(i);
-    // Final votes this member cast, with the acts each concerns.
-    const votes = [];
-    for (const [number, b] of Object.entries(B)) for (const v of finalVotes(number)) {
-      // Only votes tied to an act in the data; a business can also hold votes on unrelated bills.
-      if (v.decisions[pid] && voteActs[v.id]) votes.push({ ...v, number, title: b.title, acts: voteActs[v.id] });
-    }
-    votes.sort((x, y) => (y.date || '').localeCompare(x.date || ''));
+    // Final votes this member cast, with the acts each concerns (once the second file is loaded).
+    const castVotes = () => {
+      const votes = [];
+      for (const [number, b] of Object.entries(B)) for (const v of finalVotes(number)) {
+        // Only votes tied to an act in the data; a business can also hold votes on unrelated bills.
+        if (v.decisions[pid] && voteActs[v.id]) votes.push({ ...v, number, title: b.title, acts: voteActs[v.id] });
+      }
+      return votes.sort((x, y) => (y.date || '').localeCompare(x.date || ''));
+    };
     // Ties that add most to the network score first: a well-connected contact on a small board.
     const ties = contacts(pid).sort((a, b) => network.tie(pid, b.pid) - network.tie(pid, a.pid));
     const drivers = network.drivers(pid);
     const prepared = [...(thenActs[p.person_number]?.values() || [])].sort((x, y) => (y.last || '').localeCompare(x.last || ''));
-    const yes = votes.filter(v => v.decisions[pid] === 'yes').length, no = votes.filter(v => v.decisions[pid] === 'no').length;
 
     show(
       el('h2', { class: 'title', text: p.name }),
@@ -509,7 +526,11 @@
         stat(p.badges.length, 'access badges given'),
         stat(prepared.length, 'laws they helped prepare', 'on the committee at the time'),
         stat(network.score(pid), 'network score', network.rank(pid) ? `rank ${network.rank(pid)} of ${Object.keys(P).length}` : 'no shared organisation'),
-        details ? stat(votes.length, 'final votes on record', `${yes} yes · ${no} no`) : null),
+        later(() => {
+          if (!details) return null;
+          const votes = castVotes(), count = (d) => votes.filter(v => v.decisions[pid] === d).length;
+          return stat(votes.length, 'final votes on record', `${count('yes')} yes · ${count('no')} no`);
+        })),
       el('h2', { text: 'Committees' }),
       comms.length ? el('ul', { class: 'plain' }, ...comms.map(n => el('li', {}, commLink(n, true),
         ` — ${plural((commActs[n] || []).filter(x => x.direct).length, 'law')} it pre-consulted; ${inSector(p, n).length} of these mandates are in its sectors`)))
@@ -547,11 +568,15 @@
         b.mandates.length ? el('div', { class: 'muted' }, 'Mandates: ', ...b.mandates.flatMap((m, k) => [k ? '; ' : '', orgLink(m.org_id)])) : null)))
         : el('p', { class: 'muted', text: 'None declared.' }),
       el('h2', { text: 'Final votes' }),
-      !details ? pending('final votes') : votes.length ? more(votes, 15, (v) => tr(bizLink(v.number), el('td', {}, v.bill || v.title || '(title not published)',
-        actList(v.acts.filter(x => x.attributed), ''), actList(v.acts.filter(x => !x.attributed), 'Possibly (one of several bills in this business): ')),
-      COUNCIL[v.council], (v.date || '').slice(0, 10), voteCell(v.decisions[pid])),
-      (rows) => table(['Business', 'Bill and the acts it concerns', 'Council', 'Date', 'Vote'], rows))
-        : el('p', { class: 'muted', text: 'No final vote on a linked act while in office.' }),
+      later(() => {
+        if (!details) return pending('final votes');
+        const votes = castVotes();
+        return votes.length ? more(votes, 15, (v) => tr(bizLink(v.number), el('td', {}, v.bill || v.title || '(title not published)',
+          actList(v.acts.filter(x => x.attributed), ''), actList(v.acts.filter(x => !x.attributed), 'Possibly (one of several bills in this business): ')),
+        COUNCIL[v.council], (v.date || '').slice(0, 10), voteCell(v.decisions[pid])),
+        (rows) => table(['Business', 'Bill and the acts it concerns', 'Council', 'Date', 'Vote'], rows))
+          : el('p', { class: 'muted', text: 'No final vote on a linked act while in office.' });
+      }),
     );
   }
 
@@ -646,12 +671,10 @@
   $('#gen').textContent = `Generated ${data.generated_at.slice(0, 10)} from the Lobbywatch export of ${data.lobbywatch_export_date || 'unknown date'}.`;
   window.addEventListener('hashchange', route);
   route();
-  // When the votes and consultations arrive, redraw a page that shows them, keeping the reader's place.
-  const needsDetails = () => /^#\/?(law|person)\//.test(location.hash) || (location.hash && own(A, decodeURIComponent(location.hash.slice(1))));
-  getJson('influence-details.json').then(d => { details = d; }, e => { detailsError = e.message; }).then(() => {
-    if (!needsDetails()) return;
-    const y = window.scrollY;
-    render();
-    window.scrollTo(0, y);
-  });
+  // Fill in the votes and consultations when they arrive. Both files are written together; if a refresh
+  // was deployed between the two requests, they do not match, and mixing them could drop rows.
+  getJson('influence-details.json').then(d => {
+    if (d.generated_at !== data.generated_at) throw new Error('the data was updated meanwhile; reload the page');
+    details = d;
+  }).catch(e => { detailsError = e.message; }).then(() => { for (const f of refills.splice(0)) f(); });
 })();
