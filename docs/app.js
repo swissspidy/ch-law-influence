@@ -339,7 +339,7 @@
         el('h2', { text: 'Entering into force soon' }),
         el('p', { class: 'muted', text: 'Acts already published in Fedlex with a later date of entry into force. Where one replaces an act under the same SR number, its page says so.' }),
         more(soon, 10, (a) => el('li', {}, lawLink(a.sr), ` ${a.title} `, pill(`from ${longDate(a.in_force_from)}`),
-          a.replaces ? el('span', { class: 'muted', text: ` replaces ${a.replaces.abbr || a.replaces.title}` }) : null)),
+          a.replaces ? el('span', { class: 'muted', text: a.replaces.abbr && a.replaces.abbr === a.abbr ? ' replaces the current version' : ` replaces ${a.replaces.abbr || a.replaces.title}` }) : null)),
       ] : null,
       el('h2', { text: 'Committees: how many members hold a paid mandate in the sectors they oversee' }),
       el('p', { class: 'muted', text: 'Share of each committee\'s members with at least one paid mandate at an organisation that Lobbywatch files under a sector the committee oversees. That is a sector overlap, not a finding that a particular law affects the organisation. Economic committees score high partly because their sector (Wirtschaft) is broad.' }),
