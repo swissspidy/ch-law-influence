@@ -12,11 +12,13 @@
     return e;
   };
   const view = $('#view');
+  // Optional sections are written as `cond ? node : null`; leave those out rather than print "null".
+  const show = (...nodes) => view.replaceChildren(...nodes.flat(Infinity).filter(x => x != null && x !== false));
   let data;
   try {
-    data = await (await fetch('data/influence.json?v=2')).json();
+    data = await (await fetch('data/influence.json?v=3')).json();
   } catch (e) {
-    view.replaceChildren(el('p', { text: `Could not load the data (${e.message}).` }));
+    show(el('p', { text: `Could not load the data (${e.message}).` }));
     return;
   }
   const { acts: A, persons: P, organisations: O, committees: C, businesses: B } = data;
@@ -48,7 +50,27 @@
   const isPaid = (i) => i.compensation === 'paid' || i.compensation === 'amount';
   const overseenBy = (i, n) => O[i.org_id].sector_committees.includes(C[n].lw_id);
   const inSector = (p, n) => p.interests.filter(i => overseenBy(i, n));
-  const orgName = (id) => O[id]?.name || '(unnamed organisation)';
+  // Lobbywatch names parliamentary groups after their topic ("Sport", "Pflege"), which reads like a sector.
+  const ORG_KINDS = {
+    'Parlamentarische Gruppe': 'Parliamentary group',
+    'Parlamentarische Freundschaftsgruppe': 'Parliamentary friendship group',
+    'Ausserparlamentarische Kommission': 'Extra-parliamentary commission',
+  };
+  const LEGAL_FORMS = {
+    Verein: 'association (Verein)', Stiftung: 'foundation (Stiftung)', Genossenschaft: 'cooperative (Genossenschaft)',
+    Staatlich: 'state body', 'Oeffentlich-rechtlich': 'public-law body', 'Informelle Gruppe': 'informal group',
+    Einzelunternehmen: 'sole proprietorship', 'Einfache Gesellschaft': 'simple partnership', KG: 'limited partnership (KG)',
+    AG: 'company limited by shares (AG)', GmbH: 'limited liability company (GmbH)',
+    'Ausserparlamentarische Kommission': 'extra-parliamentary commission of the Federal Council',
+  };
+  const orgKind = (id) => ORG_KINDS[O[id]?.legal_form] || null;
+  const orgName = (id) => {
+    const name = O[id]?.name || '(organisation not yet published by Lobbywatch)';
+    const kind = orgKind(id);
+    // Prefix bare topic names ("Sport"), not names that already say what they are ("Parlamentarische Gruppe Ostschweiz").
+    return kind && kind !== ORG_KINDS['Ausserparlamentarische Kommission'] && !/parl\w*ment|gruppe|groupe|freundschaft|amiti/i.test(name)
+      ? `${kind} “${name}”` : name;
+  };
   const actLabel = (sr) => { const a = A[sr]; return a ? `${a.abbr ? a.abbr + ' · ' : ''}SR ${sr}` : `SR ${sr}`; };
   const fedlexUrl = (a) => a.fedlex_url;
   const plural = (n, one, many = one + 's') => `${n.toLocaleString('de-CH')} ${n === 1 ? one : many}`;
@@ -56,6 +78,9 @@
   // ------------------------------------------------------------ links & bits
   const lawLink = (sr, text) => el('a', { href: `#/law/${sr}`, text: text || actLabel(sr) });
   const personLink = (pid) => el('a', { href: `#/person/${pid}`, text: P[pid] ? P[pid].name : pid });
+  // Link only web addresses from the export, never another scheme (javascript:, data:, …).
+  const webUrl = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
+  const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
   const orgLink = (id) => el('a', { href: `#/org/${id}`, text: orgName(id) });
   const commLink = (n, long) => el('a', { href: `#/committee/${n}`, text: long ? `${C[n].abbr} — ${C[n].name}` : C[n].abbr, title: C[n].name });
   const bizLink = (number) => {
@@ -105,7 +130,7 @@
     ...Object.values(A).map(a => ({ kind: 'Law', key: [a.sr, a.abbr || ''], text: a.title || '', label: `SR ${a.sr} — ${a.abbr ? a.abbr + ': ' : ''}${a.title}`, href: `#/law/${a.sr}`, weight: a.based_on ? 0.2 : 0 })),
     ...Object.entries(P).map(([pid, p]) => ({ kind: 'Member', key: [p.name], text: p.name, label: `${p.name} (${who(p)})`, href: `#/person/${pid}`, weight: 0 })),
     ...Object.entries(C).map(([n, c]) => ({ kind: 'Committee', key: [c.abbr], text: c.name, label: `${c.abbr} — ${c.name}`, href: `#/committee/${n}`, weight: 0 })),
-    ...Object.entries(O).map(([id, o]) => ({ kind: 'Organisation', key: [o.name || ''], text: [o.name, o.lobby_group].filter(Boolean).join(' '), label: `${o.name}${o.sector ? ' (' + o.sector + ')' : ''}`, href: `#/org/${id}`, weight: 0.1 + 0.9 / (1 + (orgMandates[id] || []).length + (orgBadges[id] || []).length) })),
+    ...Object.entries(O).map(([id, o]) => ({ kind: orgKind(id) ? 'Group' : 'Organisation', key: [o.name || ''], text: [orgName(id), o.lobby_group].filter(Boolean).join(' '), label: `${orgName(id)}${o.sector ? ' (' + o.sector + ')' : ''}`, href: `#/org/${id}`, weight: 0.1 + 0.9 / (1 + (orgMandates[id] || []).length + (orgBadges[id] || []).length) })),
   ];
   for (const it of index) { it.keyL = it.key.map(k => k.toLowerCase()); it.textL = it.text.toLowerCase(); }
   const q = $('#q'), sug = $('#suggest');
@@ -135,11 +160,14 @@
     document.title = 'Who oversees this law?';
     const comms = Object.keys(C).map(n => ({ n, ...commStats(n), laws: (commActs[n] || []).length }))
       .sort((x, y) => y.share - x.share);
-    const orgs = Object.keys(O).map(id => ({
+    const ranked = Object.keys(O).map(id => ({
       id, mps: new Set((orgMandates[id] || []).map(x => x.pid)),
       badges: new Set((orgBadges[id] || []).map(x => x.pid)),
     })).map(o => ({ ...o, reach: new Set([...o.mps, ...o.badges]).size }))
-      .sort((x, y) => y.reach - x.reach || y.mps.size - x.mps.size).slice(0, 15);
+      .sort((x, y) => y.reach - x.reach || y.mps.size - x.mps.size);
+    // Parliamentary groups are clubs of members of parliament, so they would crowd out every organisation.
+    const orgs = ranked.filter(o => !orgKind(o.id) && O[o.id].name).slice(0, 15);
+    const groups = ranked.filter(o => orgKind(o.id) === 'Parliamentary group').slice(0, 10);
     const sectors = {};
     for (const p of Object.values(P)) for (const i of p.interests) {
       const s = O[i.org_id].sector || 'Unclassified';
@@ -151,7 +179,7 @@
     const maxPaid = sectorRows[0][1].paid;
     const amended = Object.values(A).filter(a => !a.based_on).sort((x, y) => y.businesses.length - x.businesses.length).slice(0, 10);
 
-    view.replaceChildren(
+    show(
       el('section', { class: 'how' },
         el('h2', { text: 'How to use this' }),
         el('ol', {},
@@ -170,10 +198,16 @@
         commLink(c.n, true), String(c.members.length), String(c.withPaid.length),
         el('td', {}, el('span', { class: 'bar', style: `--w:${pct(c.share)}` }), ' ', pct(c.share)),
         String(c.laws)))),
-      el('h2', { text: 'Most connected organisations' }),
+      el('h2', { text: 'Organisations with the most members of parliament' }),
       el('p', { class: 'muted', text: 'Members of parliament with a mandate there, or who gave an access badge to someone with a mandate there.' }),
       table(['Organisation', 'Sector', 'Members with a mandate', 'Via a badge guest'], orgs.map(o => tr(
         orgLink(o.id), O[o.id].sector || '', String(o.mps.size), String(o.badges.size)))),
+      el('p', { class: 'muted', text: 'Parliamentary groups are listed separately below.' }),
+      el('h2', { text: 'Largest parliamentary groups' }),
+      el('p', { class: 'muted', text: 'Cross-party clubs of members of parliament on one topic. Membership is usually unpaid, but an interest group often runs the secretariat; the linked site is the one Lobbywatch records for the group.' }),
+      table(['Group', 'Sector', 'Members', 'Linked site'], groups.map(o => tr(
+        orgLink(o.id), O[o.id].sector || '', String(o.mps.size),
+        webUrl(O[o.id].homepage) ? el('a', { href: webUrl(O[o.id].homepage), rel: 'noopener', text: hostOf(O[o.id].homepage) }) : ''))),
       el('h2', { text: 'Sectors by number of paid mandates' }),
       table(['Sector', 'Paid mandates', 'All mandates'], sectorRows.map(([s, v]) => tr(
         s, el('td', {}, el('span', { class: 'bar', style: `--w:${pct(v.paid / maxPaid)}` }), ' ', String(v.paid)), String(v.all)))),
@@ -271,7 +305,7 @@
       onlyMatch.addEventListener('change', draw);
       draw();
     }
-    view.replaceChildren(...out);
+    show(...out);
   }
 
   // ------------------------------------------------------------ person
@@ -299,7 +333,7 @@
     votes.sort((x, y) => (y.date || '').localeCompare(x.date || ''));
     const yes = votes.filter(v => v.decisions[pid] === 'yes').length, no = votes.filter(v => v.decisions[pid] === 'no').length;
 
-    view.replaceChildren(
+    show(
       el('h2', { class: 'title', text: p.name }),
       el('p', {}, `${who(p)} · `, el('a', { href: `https://daten.lobbywatch.ch/de/parlamentarier/${p.lobbywatch_id}`, text: 'Lobbywatch' }),
         p.person_number ? [' · ', el('a', { href: `https://www.parlament.ch/de/biografie?CouncillorId=${p.person_number}`, text: 'parlament.ch' })] : null),
@@ -343,11 +377,17 @@
     const ties = new Set([...ms.map(x => x.pid), ...bs.map(x => x.pid)]);
     const laws = [...new Map(comms.flatMap(n => (commActs[n] || []).filter(x => x.direct)).map(x => [x.sr, x])).values()]
       .sort((x, y) => A[y.sr].businesses.length - A[x.sr].businesses.length);
-    view.replaceChildren(
+    show(
       el('h2', { class: 'title', text: orgName(id) }),
       el('p', {}, [o.sector, o.lobby_group].filter(Boolean).join(' › ') || 'No sector assigned', ' · ',
         el('a', { href: `https://daten.lobbywatch.ch/de/organisation/${id}`, text: 'Lobbywatch' }),
         o.uid ? ` · UID ${o.uid}` : null),
+      o.legal_form === 'Parlamentarische Gruppe' || o.legal_form === 'Parlamentarische Freundschaftsgruppe'
+        ? el('p', { class: 'how' }, o.legal_form === 'Parlamentarische Gruppe'
+          ? 'A parliamentary group: a cross-party club of members of parliament on one topic. It is not a company or association. Its secretariat is often run by an interest group'
+          : 'A parliamentary friendship group: members of parliament who keep ties with another country. Its secretariat is often run by an embassy or an interest group',
+          webUrl(o.homepage) ? [', here linked to ', el('a', { href: webUrl(o.homepage), rel: 'noopener', text: hostOf(o.homepage) }), '.'] : '.')
+        : o.legal_form ? el('p', { class: 'muted', text: `Legal form: ${LEGAL_FORMS[o.legal_form] || o.legal_form}` }) : null,
       el('div', { class: 'stats' },
         stat(new Set(ms.map(x => x.pid)).size, 'members with a mandate', `${ms.filter(x => isPaid(x.i)).length} paid`),
         stat(new Set(bs.map(x => x.pid)).size, 'members via a badge guest'),
@@ -381,11 +421,11 @@
     const laws = (commActs[n] || []).filter(x => x.direct).sort((x, y) => y.businesses - x.businesses);
     const ranked = s.members.map(pid => ({ pid, m: inSector(P[pid], n) }))
       .sort((x, y) => y.m.filter(isPaid).length - x.m.filter(isPaid).length || y.m.length - x.m.length);
-    view.replaceChildren(
+    show(
       el('h2', { class: 'title', text: `${c.abbr} — ${c.name}` }),
       el('div', { class: 'stats' },
         stat(s.members.length, 'members'), stat(s.withPaid.length, 'with a paid in-sector mandate', pct(s.share)),
-        stat(laws.length, 'laws pre-consulted'), stat((commActs[n] || []).length - laws.length, 'ordinances based on them')),
+        stat(laws.length, 'laws pre-consulted'), stat((commActs[n] || []).length - laws.length, 'acts based on those')),
       el('h2', { text: 'Members' }),
       table(['Member', 'Party', 'Mandates in sectors this committee oversees'], ranked.map(({ pid, m }) => tr(
         personLink(pid), P[pid].party || '',
@@ -396,7 +436,7 @@
   }
 
   function notFound(msg) {
-    view.replaceChildren(el('p', { text: msg }), el('p', {}, el('a', { href: '#/', text: 'Back to the overview' })));
+    show(el('p', { text: msg }), el('p', {}, el('a', { href: '#/', text: 'Back to the overview' })));
   }
 
   // ------------------------------------------------------------ routing

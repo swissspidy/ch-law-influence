@@ -101,12 +101,21 @@ def test_fetch_active_acts_status_and_dates(tmp_path):
     assert json.loads((tmp_path / "fedlex_active_acts.json").read_text(encoding="utf-8")) == got
 
 
+def test_web_url():
+    assert fi.web_url("HTTP://SG.CH") == "http://sg.ch"
+    assert fi.web_url(" https://Example.ch/Pfad?x=1 ") == "https://example.ch/Pfad?x=1"
+    assert fi.web_url("javascript:alert(1)") is None and fi.web_url("https://[broken") is None
+    assert fi.web_url("www.example.ch") is None and fi.web_url(None) is None
+
+
 def test_committed_data_shape():
     data = json.loads((ROOT / "docs" / "data" / "influence.json").read_text(encoding="utf-8"))
     assert data["license"].startswith("CC BY-SA 4.0")
     acts, biz, comms = data["acts"], data["businesses"], data["committees"]
     persons, orgs = data["persons"], data["organisations"]
     vote_ids = {v["id"] for b in biz.values() for v in b["final_votes"]}
+    # No final vote is published that no act refers to.
+    assert vote_ids == {v["id"] for a in acts.values() for b in a["businesses"] for v in b["votes"]}
     for act in acts.values():
         assert act["fedlex_url"].startswith("https://www.fedlex.admin.ch/eli/")
         if "cites" in act:
@@ -132,6 +141,9 @@ def test_committed_data_shape():
     refs = {i["org_id"] for p in persons.values() for i in p["interests"]} | {
         m["org_id"] for p in persons.values() for b in p["badges"] for m in b["mandates"]}
     assert refs == set(orgs)
+    assert all("legal_form" in o for o in orgs.values())
+    assert all(o["legal_form"] in ("Parlamentarische Gruppe", "Parlamentarische Freundschaftsgruppe")
+               and o["homepage"].startswith(("http://", "https://")) for o in orgs.values() if "homepage" in o)
     assert data["stats"]["organisations"] == len(orgs) and data["stats"]["persons"] == len(persons)
 
 

@@ -14,7 +14,9 @@ The site has a page for each:
 - **organisation**: members with a mandate there or a badge guest from there, the committees overseeing its sector, and the laws those committees handled;
 - **committee**: members and the laws it pre-consulted.
 
-The overview ranks committees by the share of members holding a paid mandate in the sectors they oversee, and lists the most connected organisations and the sectors with the most paid mandates.
+The overview ranks committees by the share of members holding a paid mandate in the sectors they oversee, and lists the organisations with the most members of parliament, the largest parliamentary groups and the sectors with the most paid mandates.
+
+Lobbywatch files parliamentary groups (cross-party clubs of members of parliament, such as the group "Sport") as organisations named after their topic. The site labels them as groups and links the site Lobbywatch records for each, usually that of the interest group running its secretariat.
 
 This grew out of [lean-ch-law](https://github.com/swissspidy/lean-ch-law), a formal verification of Swiss federal law. It is a separate project because its goal, data licence and update cadence are different.
 
@@ -45,7 +47,7 @@ python3 tools/fetch_influence.py --refresh  # refetch everything
 python3 -m pytest -q tests                  # offline tests
 ```
 
-`influence.json` holds `acts`, `businesses`, `committees`, `persons` (every sitting member) and `organisations` tables that refer to each other by key, so that each record appears once.
+`influence.json` holds `acts`, `businesses`, `committees`, `persons` (every sitting member) and `organisations` tables that refer to each other by key, so that each record appears once. Each organisation carries Lobbywatch's `legal_form`; parliamentary groups also carry a `homepage`. `businesses` lists only the final votes that some act refers to.
 
 Only the Python standard library is needed (pytest for the tests). A workflow regenerates the data every week, after Lobbywatch publishes its export, and commits it when something changed.
 
