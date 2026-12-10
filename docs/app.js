@@ -426,7 +426,10 @@
       const draw = () => {
         // Keep what the reader opened, and keyboard focus on the same member.
         const open = new Set([...box.querySelectorAll(':scope > details[open]')].map(d => d.dataset.pid));
-        const focused = box.contains(document.activeElement) ? document.activeElement.closest('details[data-pid]')?.dataset.pid : null;
+        // Remember which member row, and which control in it, has keyboard focus, to put it back after redrawing.
+        const active = box.contains(document.activeElement) ? document.activeElement : null;
+        const focused = active?.closest('details[data-pid]')?.dataset.pid;
+        const same = (e) => e.tagName === active.tagName && e.getAttribute('href') === active.getAttribute('href') && e.textContent === active.textContent;
         const fin = finals();
         const ranked = c.members.filter(pid => P[pid]).map(pid => ({ pid, p: P[pid], m: inSector(P[pid], n) }))
           .sort((x, y) => y.m.filter(isPaid).length - x.m.filter(isPaid).length || y.m.length - x.m.length);
@@ -452,7 +455,10 @@
                 mine.some(v => !v.attributed) ? el('p', { class: 'muted', text: '* One of several bills in this business; it may not be the one that changed this act. Not counted in the summary.' }) : null) : null,
               el('p', {}, el('a', { href: `#/person/${pid}`, text: `All about ${p.name} →` }))));
         }));
-        if (focused) box.querySelector(`details[data-pid="${focused}"] > summary`)?.focus({ preventScroll: true });
+        if (focused) {
+          const row = box.querySelector(`details[data-pid="${focused}"]`);
+          ([...(row?.querySelectorAll('a[href]') || [])].find(same) || row?.querySelector(':scope > summary'))?.focus({ preventScroll: true });
+        }
       };
       onlyMatch.addEventListener('change', draw);
       draw();
