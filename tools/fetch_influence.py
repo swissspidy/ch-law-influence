@@ -97,8 +97,8 @@ def norm_business(pid: str) -> str | None:
 
 # ---------------------------------------------------------------- 1. Fedlex
 
-# Versioned: v2 adds acts not yet in force and replacements, so a catalogue cached before is not reused.
-CATALOGUE = "fedlex_active_acts_v2.json"
+# Versioned: v3 adds acts not yet in force and chains of replacements, so a catalogue cached before is not reused.
+CATALOGUE = "fedlex_active_acts_v3.json"
 # Caches that must match the catalogue: links of the acts it selects, and XML of its upcoming acts.
 CATALOGUE_DEPENDENT = ("fedlex_act_business.json", "fedlex_first_xml_urls.json")
 
@@ -151,7 +151,8 @@ SELECT DISTINCT ?act ?sr ?status ?entry ?end ?title ?abbr WHERE {
             if entry > today and not (end and end <= entry):
                 key = (entry, r["act"])  # the next to enter into force
                 if sr not in upcoming or key < upcoming[sr][0]:
-                    upcoming[sr] = (key, info | {"in_force_from": entry})
+                    # `pending`: not yet in force when fetched, which a cached catalogue keeps after the date.
+                    upcoming[sr] = (key, info | {"in_force_from": entry, "pending": True})
             continue
         if not r["status"] and (not entry or (end and end < today)):
             continue
@@ -162,25 +163,36 @@ SELECT DISTINCT ?act ?sr ?status ?entry ?end ?title ?abbr WHERE {
     entries = {sr: key[1] for sr, (key, _) in best.items()}
     q_ended = """PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>
 PREFIX skos:<http://www.w3.org/2004/02/skos/core#>
-SELECT DISTINCT ?act ?sr ?end ?title ?abbr WHERE {
+SELECT DISTINCT ?act ?sr ?entry ?end ?title ?abbr WHERE {
   ?act a jolux:ConsolidationAbstract ;
        jolux:classifiedByTaxonomyEntry/skos:notation ?sr ;
        jolux:dateNoLongerInForce ?end ;
        jolux:isRealizedBy ?e .
+  OPTIONAL { ?act jolux:dateEntryInForce ?entry }
   ?e jolux:language <http://publications.europa.eu/resource/authority/language/DEU> .
   OPTIONAL { ?e jolux:title ?title }
   OPTIONAL { ?e jolux:titleShort ?abbr }
 }"""
     print("[fedlex] acts replaced under the same SR number ...")
+    ended: dict[str, list[tuple[str, str, dict]]] = {}
     for r in sparql_csv(q_ended):
         sr, end = r["sr"].strip(), r["end"][:10]
-        entry = entries.get(sr)
-        if not entry or not end or sr not in out or out[sr]["eli"] == r["act"] or "replaces" in out[sr]:
-            continue
+        if sr in out and end:
+            ended.setdefault(sr, []).append((end, (r.get("entry") or "")[:10], {
+                "eli": r["act"], "title": (r["title"] or "").strip() or None, "abbr": (r["abbr"] or "").strip() or None}))
+
+    def chain(sr: str, act: dict, entry: str, seen: frozenset) -> dict:
+        """`act` naming the act that ended as it began, and that act its own predecessor, and so on."""
+        if not entry:
+            return act
         day_before = (datetime.date.fromisoformat(entry) - datetime.timedelta(days=1)).isoformat()
-        if end in (entry, day_before):
-            out[sr] = out[sr] | {"in_force_from": entry, "replaces": {
-                "eli": r["act"], "title": (r["title"] or "").strip() or None, "abbr": (r["abbr"] or "").strip() or None}}
+        for end, prev_entry, prev in sorted(ended.get(sr, []), key=lambda t: t[2]["eli"]):
+            if end in (entry, day_before) and prev["eli"] not in seen:
+                return act | {"in_force_from": entry,
+                              "replaces": chain(sr, prev, prev_entry, seen | {prev["eli"]})}
+        return act
+
+    out = {sr: chain(sr, v, entries[sr], frozenset({v["eli"]})) for sr, v in out.items()}
     for sr, (_, v) in upcoming.items():
         if sr in out and out[sr]["eli"] != v["eli"]:
             v["replaces"] = out[sr]  # with its own predecessor, if any, so that consultations follow both
@@ -455,6 +467,10 @@ def keep_in_force(fallbacks: dict[str, str], direct: set[str], ordinances: set[s
     repeats until nothing changes; the set only grows, so it ends. It errs towards the act in force: every
     upcoming act that cannot be linked in a round keeps its predecessor, even if keeping one would have let
     another through.
+
+    The same goes for ordinances that the upcoming acts cut off: one that no longer reaches a business, but
+    cites an SR number whose act in force has a business of its own while the upcoming one does not, keeps
+    that act in force, through which it reached a business before.
     """
     keep: set[str] = set()
     while True:
@@ -465,6 +481,10 @@ def keep_in_force(fallbacks: dict[str, str], direct: set[str], ordinances: set[s
         view = {k.removesuffix(PREV): bases.get(k, []) for k in ordinances if k not in hidden}
         reached = {sr for sr in view if sr not in linked and ordinance_parents(sr, view, linked)}
         lost = {sr for sr in fallbacks if sr not in keep and sr not in linked and sr not in reached}
+        # Upcoming acts that cannot be linked are dealt with above, by keeping their own predecessor.
+        cut_off = [sr for sr in view if sr not in linked and sr not in reached and (sr not in fallbacks or sr in keep)]
+        lost |= {b for sr in cut_off for b in cited_bases(sr, view)
+                 if b in fallbacks and b not in keep and b not in linked and fallbacks[b] in direct}
         if not lost:
             return keep
         keep |= lost
@@ -965,7 +985,8 @@ def main() -> int:
     catalog = fetch_active_acts(cache)
     # The act in force today that an upcoming act replaces is linked too, under a key of its own, so that
     # its page stays if the upcoming act turns out to have no business and no basis to inherit from.
-    fallbacks = {sr: sr + PREV for sr, v in catalog.items() if is_upcoming(v) and v.get("replaces")}
+    # `pending` rather than the date, so that a catalogue cached across the date keeps the fallback too.
+    fallbacks = {sr: sr + PREV for sr, v in catalog.items() if v.get("pending") and v.get("replaces")}
     catalog |= {key: catalog[sr]["replaces"] for sr, key in fallbacks.items()}
     eli2sr = {v["eli"]: sr for sr, v in catalog.items()}
 
@@ -1034,7 +1055,7 @@ def main() -> int:
     # Acts without a parliamentary business of their own (mostly Federal Council ordinances) inherit the
     # committees of the laws their preamble cites as their basis.
     eli2url = fetch_first_xml_urls(
-        [v["eli"] for v in catalog.values() if is_upcoming(v)], cache) | fetch_xml_urls(cache)
+        [v["eli"] for v in catalog.values() if v.get("pending")], cache) | fetch_xml_urls(cache)
     unlinked = {sr: eli2url[v["eli"]] for sr, v in catalog.items()
                 if sr not in acts and not sr.startswith("0.") and v["eli"] in eli2url}
     bases = {sr: preamble_bases(pre) for sr, pre in fetch_preambles(unlinked, cache).items()}

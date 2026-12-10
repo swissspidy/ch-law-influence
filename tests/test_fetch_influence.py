@@ -104,7 +104,9 @@ def test_fetch_active_acts_status_and_dates(tmp_path):
         {"act": E + "10", "sr": "412.1", "status": s0, "entry": "2022-01-01", "end": "", "title": "New", "abbr": ""},
     ]
     ended = [
-        {"act": E + "11", "sr": "412.1", "end": "2021-12-31", "title": "Old", "abbr": "O"},
+        {"act": E + "11", "sr": "412.1", "entry": "2010-01-01", "end": "2021-12-31", "title": "Old", "abbr": "O"},
+        # ... which itself replaced an act that ended the day it began
+        {"act": E + "14", "sr": "412.1", "entry": "", "end": "2010-01-01", "title": "Oldest", "abbr": ""},
         # ended long before the act in force began: not its direct predecessor
         {"act": E + "12", "sr": "101", "end": "1999-12-31", "title": "aBV", "abbr": "aBV"},
         # the act a not-yet-in-force act replaces keeps that link
@@ -114,8 +116,11 @@ def test_fetch_active_acts_status_and_dates(tmp_path):
         got = fi.fetch_active_acts(tmp_path)
     assert set(got) == {"101", "0.1", "0.3", "814.621", "412.1"}
     assert got["412.1"]["in_force_from"] == "2022-01-01"
-    assert got["412.1"]["replaces"] == {"eli": E + "11", "title": "Old", "abbr": "O"}
+    assert got["412.1"]["replaces"] == {"eli": E + "11", "title": "Old", "abbr": "O", "in_force_from": "2010-01-01",
+                                        "replaces": {"eli": E + "14", "title": "Oldest", "abbr": None}}
     assert not fi.is_upcoming(got["412.1"]) and fi.is_upcoming(got["814.621"])
+    # marked as fetched before its date, so that a cached catalogue keeps treating it so
+    assert got["814.621"]["pending"] and "pending" not in got["412.1"] and "pending" not in got["814.621"]["replaces"]
     assert got["0.1"]["eli"] == E + "5" and got["0.1"]["abbr"] is None
     assert "in_force_from" not in got["101"]
     assert got["0.3"]["in_force_from"] == "2999-01-01" and "replaces" not in got["0.3"]
@@ -368,6 +373,16 @@ def test_keep_in_force():
     bases = {"B": ["Q"], "B" + P: ["R"], "C": ["B"], "C" + P: []}
     assert fi.keep_in_force(fallbacks, {"Q"}, ordinances, bases) == set()
     assert fi.keep_in_force(fallbacks, set(), ordinances, bases) == {"B", "C"}
+    # A, in force, cites B, whose act in force has a business. The upcoming act at B has none and reaches Q
+    # only through C, so A would need three steps: B keeps its act in force, through which A reaches one.
+    fallbacks = {"B": "B" + P}
+    ordinances = {"A", "B", "C"}
+    bases = {"A": ["B"], "B": ["C"], "C": ["Q"]}
+    assert fi.keep_in_force(fallbacks, {"Q", "B" + P}, ordinances, bases) == {"B"}
+    # With a business of its own, the upcoming act at B stands, and A reaches it directly.
+    assert fi.keep_in_force(fallbacks, {"Q", "B", "B" + P}, ordinances, bases) == set()
+    # Where the act in force at B has no business either, keeping it would not help A.
+    assert fi.keep_in_force(fallbacks, {"Q"}, ordinances | {"B" + P}, bases) == set()
 
 
 def test_act_record_names_replacements_shallowly():
