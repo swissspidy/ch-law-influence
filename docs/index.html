@@ -48,6 +48,7 @@
   #suggest a:hover, #suggest a:focus-visible { background: var(--background); outline: 2px solid var(--primary); outline-offset:-2px; }
   .pill.kind { min-width: 7.5em; text-align: center; color: var(--muted); }
   .stats { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 16px 0; }
+  .visually-hidden { position: absolute; inline-size: 1px; block-size: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   .later { display: contents; }  /* placeholder box for parts drawn once the second data file arrives */
   .stat { background: var(--card); border:1px solid var(--border); border-radius:8px; padding:10px 14px; display:flex; flex-direction:column; }
   .stat strong { font-size: 1.5rem; line-height: 1.2; }
@@ -84,6 +85,8 @@
   </header>
 
   <section id="view"><p class="muted">Loading…</p></section>
+  <!-- Announces what changes after the page is drawn (the second data file arriving or failing). -->
+  <p id="status" role="status" class="visually-hidden"></p>
 
   <footer>
     <p class="note">Sources: <a href="https://www.fedlex.admin.ch">Fedlex</a> (act ↔ business, ordinance ↔ law),
@@ -94,6 +97,6 @@
       while a law was debated and as they are today; declared mandates and interests are always today's. <span id="gen"></span></p>
   </footer>
 </main>
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>

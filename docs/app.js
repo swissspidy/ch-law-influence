@@ -13,6 +13,8 @@
   };
   const view = $('#view');
   // Optional sections are written as `cond ? node : null`; leave those out rather than print "null".
+  // Screen readers hear changes that come without a page change (and so without a focus move) through #status.
+  const announce = (msg) => { $('#status').textContent = msg; };
   const show = (...nodes) => view.replaceChildren(...nodes.flat(Infinity).filter(x => x != null && x !== false));
   const V = 6;                        // bump with the data layout; index.html preloads the same URLs
   const getJson = (f) => fetch(`data/${f}?v=${V}`).then(r => { if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`); return r.json(); });
@@ -23,6 +25,7 @@
     data = await getJson('influence.json');
   } catch (e) {
     show(el('p', { text: `Could not load the data (${e.message}).` }));
+    announce(`Could not load the data (${e.message}).`);
     return;
   }
   const { acts: A, persons: P, organisations: O, committees: C, businesses: B } = data;
@@ -735,5 +738,9 @@
   getJson('influence-details.json').then(d => {
     if (d.generated_at !== data.generated_at) throw new Error('the data was updated meanwhile; reload the page');
     details = d;
-  }).catch(e => { detailsError = e.message; }).then(() => { for (const f of refills.splice(0)) f(); });
+  }).catch(e => { detailsError = e.message; }).then(() => {
+    const waiting = /Loading the /.test(view.textContent);  // this page shows placeholders for them
+    for (const f of refills.splice(0)) f();
+    if (waiting) announce(detailsError ? `Could not load the final votes and consultations (${detailsError}).` : 'Final votes and consultations loaded.');
+  });
 })();
