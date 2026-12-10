@@ -31,10 +31,14 @@ jobs:
           # generated_at changes on every run; commit only when the data itself changed.
           cat > /tmp/changed.py <<'PY'
           import json, subprocess, sys
-          old = json.loads(subprocess.check_output(["git", "show", "HEAD:docs/data/influence.json"]))
-          new = json.load(open("docs/data/influence.json", encoding="utf-8"))
-          old.pop("generated_at", None); new.pop("generated_at", None)
-          sys.exit(0 if old != new else 1)
+          def load(path, rev):
+              try:
+                  raw = subprocess.check_output(["git", "show", f"{rev}:{path}"]) if rev else open(path, "rb").read()
+              except subprocess.CalledProcessError:
+                  return None  # not committed yet
+              d = json.loads(raw); d.pop("generated_at", None); return d
+          files = ["docs/data/influence.json", "docs/data/influence-details.json"]
+          sys.exit(0 if any(load(f, "HEAD") != load(f, None) for f in files) else 1)
           PY
           if ! python /tmp/changed.py; then
             echo "No data change."
@@ -42,5 +46,5 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Refresh data ($(date -u +%F))" -- docs/data/influence.json
+          git commit -m "Refresh data ($(date -u +%F))" -- docs/data/influence.json docs/data/influence-details.json
           git push

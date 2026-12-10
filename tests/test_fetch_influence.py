@@ -140,7 +140,11 @@ def test_members_between():
 
 
 def test_committed_data_shape():
-    data = json.loads((ROOT / "docs" / "data" / "influence.json").read_text(encoding="utf-8"))
+    core = json.loads((ROOT / "docs" / "data" / "influence.json").read_text(encoding="utf-8"))
+    details = json.loads((ROOT / "docs" / "data" / "influence-details.json").read_text(encoding="utf-8"))
+    assert details["generated_at"] == core["generated_at"]  # written together
+    assert "consultations" not in core and not any("final_votes" in b for b in core["businesses"].values())
+    data = fi.merge_output(core, details)
     assert data["license"].startswith("CC BY-SA 4.0")
     acts, biz, comms = data["acts"], data["businesses"], data["committees"]
     persons, orgs = data["persons"], data["organisations"]
@@ -311,3 +315,13 @@ def test_short_partial_response_is_not_cached_as_no_preamble(tmp_path, monkeypat
     with pytest.raises(SystemExit):
         fi.fetch_preambles({"3.0": fi.FEDLEX_FILESTORE + "z.xml"}, tmp_path)
     assert json.loads((tmp_path / "fedlex_preambles_by_url.json").read_text(encoding="utf-8")) == {}
+
+
+def test_split_output_round_trips():
+    out = {"generated_at": "t", "stats": {}, "consultations": {"c": {"title": "x"}},
+           "businesses": {"1": {"title": "a", "final_votes": [{"id": "v"}]}, "2": {"title": "b", "final_votes": []}}}
+    core, details = fi.split_output(out)
+    assert core["businesses"] == {"1": {"title": "a"}, "2": {"title": "b"}} and "consultations" not in core
+    assert details["final_votes"] == {"1": [{"id": "v"}]}
+    assert fi.merge_output(core, details) == out
+    assert fi.details_path(Path("docs/data/influence.json")) == Path("docs/data/influence-details.json")
