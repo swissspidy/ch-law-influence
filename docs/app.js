@@ -313,6 +313,23 @@
     }
     const sectorRows = Object.entries(sectors).sort((x, y) => y[1].paid - x[1].paid);
     const maxPaid = sectorRows[0][1].paid;
+    // Only mandates with a declared amount in francs; "paid" without an amount cannot be summed.
+    const pay = {}, payOrg = {};
+    let withAmount = 0, paidNoAmount = 0;
+    for (const [pid, p] of Object.entries(P)) for (const i of p.interests) {
+      if (i.compensation === 'paid') paidNoAmount++;
+      if (i.compensation !== 'amount') continue;
+      withAmount++;
+      const m = (pay[pid] ||= { chf: 0, n: 0, top: null });
+      m.chf += i.compensation_chf; m.n++;
+      if (!m.top || i.compensation_chf > m.top.compensation_chf) m.top = i;
+      const o = (payOrg[i.org_id] ||= { chf: 0, pids: new Set() });
+      o.chf += i.compensation_chf; o.pids.add(pid);
+    }
+    const topPaid = Object.entries(pay).sort((x, y) => y[1].chf - x[1].chf).slice(0, 15);
+    const topPayers = Object.entries(payOrg).sort((x, y) => y[1].chf - x[1].chf).slice(0, 15);
+    const chf = (n) => `CHF ${n.toLocaleString('de-CH')}`;
+    const lwLink = (kind, id) => el('a', { href: `https://daten.lobbywatch.ch/de/${kind}/${id}`, rel: 'noopener', text: 'Lobbywatch' });
     const amended = Object.values(A).filter(a => !a.based_on).sort((x, y) => y.businesses.length - x.businesses.length).slice(0, 10);
 
     show(
@@ -347,6 +364,18 @@
           plural(contacts(pid).length, 'member'), P[pid].party ? String(crossParty(pid)) : '–',
           top ? el('td', {}, orgLink(top.oid), ` (${share(top.share)})`) : '');
       })),
+      el('h2', { text: 'Highest declared compensation' }),
+      el('p', { class: 'muted', text: `Sum of the amounts members declare for their mandates. Only ${withAmount.toLocaleString('de-CH')} mandates give an amount; another ${paidNoAmount.toLocaleString('de-CH')} are declared as paid without one and are not counted, so members who disclose less rank lower. Salaries from a member's own company count as mandates too. A declared income is a disclosed fact, not evidence of influence.` }),
+      topPaid.length ? table(['Member', 'Party · canton · council', 'Declared', 'Mandates with an amount', 'Largest from', 'Source'], topPaid.map(([pid, m]) => tr(
+        personLink(pid), who(P[pid]), barCell(m.chf / topPaid[0][1].chf, chf(m.chf)), String(m.n),
+        el('td', {}, orgLink(m.top.org_id), ` (${chf(m.top.compensation_chf)})`),
+        P[pid].lobbywatch_id ? lwLink('parlamentarier', P[pid].lobbywatch_id) : ''))) : null,
+      el('h3', { text: 'Organisations paying the most' }),
+      el('p', { class: 'muted', text: 'Sum of the amounts members of parliament declare for their mandates at each organisation.' }),
+      topPayers.length ? table(['Organisation', 'Sector', 'Declared', 'Paid to', 'Source'], topPayers.map(([id, o]) => tr(
+        orgLink(id), O[id].sector || '', barCell(o.chf / topPayers[0][1].chf, chf(o.chf)),
+        el('td', {}, ...[...o.pids].flatMap((pid, k) => [k ? ', ' : '', personLink(pid)])),
+        lwLink('organisation', id)))) : null,
       el('h2', { text: 'Largest parliamentary groups' }),
       el('p', { class: 'muted', text: 'Cross-party clubs of members of parliament on one topic. Membership is usually unpaid, but an interest group often runs the secretariat; the linked site is the one Lobbywatch records for the group.' }),
       table(['Group', 'Sector', 'Members', 'Linked site'], groups.map(o => tr(
