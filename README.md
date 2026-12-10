@@ -12,11 +12,13 @@ For each Swiss federal act in force, this lists:
 
 The site has a page for each:
 - **law**: public consultations on it, committees that prepared it, who sat on them at the time, their members today ranked by paid mandates in the sectors the committee oversees, and their final votes;
-- **member of parliament**: committees, the laws they helped prepare as a committee member, mandates grouped by sector, access-badge guests, and every final vote on a linked act;
+- **member of parliament**: committees, the laws they helped prepare as a committee member, the members they share an organisation with, mandates grouped by sector, access-badge guests, and every final vote on a linked act;
 - **organisation**: members with a mandate there or a badge guest from there, the committees overseeing its sector, and the laws those committees handled;
 - **committee**: members and the laws it pre-consulted.
 
-The overview ranks committees by the share of members holding a paid mandate in the sectors they oversee, and lists the organisations with the most members of parliament, the largest parliamentary groups and the sectors with the most paid mandates.
+The overview ranks committees by the share of members holding a paid mandate in the sectors they oversee, and lists the organisations with the most members of parliament (and their parties), the best-connected members, the largest parliamentary groups and the sectors with the most paid mandates.
+
+**Network.** Two members are connected when they hold a mandate at the same organisation; parties and parliamentary groups are left out, since they connect their members by definition. The network score is eigenvector centrality on that graph, where an organisation with *k* members adds 1/(*k*−1) to each pair, so a tie through a small board weighs more than one through a large association. It is computed in the browser from the published mandates.
 
 Lobbywatch files parliamentary groups (cross-party clubs of members of parliament, such as the group "Sport") as organisations named after their topic. The site labels them as groups and links the site Lobbywatch records for each, usually that of the interest group running its secretariat.
 
