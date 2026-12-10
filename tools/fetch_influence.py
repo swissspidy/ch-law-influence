@@ -114,7 +114,8 @@ def fetch_active_acts(cache: Path) -> dict[str, dict]:
     new one began, or the day before) names it under `replaces` too, with its own `in_force_from`, so that
     consultations Fedlex links only to the old act still reach the SR number after the change.
     """
-    path = cache / "fedlex_active_acts.json"
+    # Versioned: v2 adds acts not yet in force and replacements, so a catalogue cached before is not reused.
+    path = cache / "fedlex_active_acts_v2.json"
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))
     q = """PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>
