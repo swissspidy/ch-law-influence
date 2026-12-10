@@ -437,6 +437,33 @@ def ordinance_parents(sr: str, bases: dict[str, list[str]], linked: set[str], de
     return out
 
 
+def keep_in_force(fallbacks: dict[str, str], direct: set[str], ordinances: set[str],
+                  bases: dict[str, list[str]]) -> set[str]:
+    """The SR numbers where the act in force keeps its place because the act replacing it cannot be linked.
+
+    `fallbacks` maps an SR number whose upcoming act replaces an act in force to the key the latter is
+    linked under. `direct` holds the keys of acts with a business of their own, `ordinances` the keys of
+    the others with a known preamble, `bases` what each cites. An upcoming act stands when it has a
+    business, or when it reaches one through its preamble just as the inheritance pass will find. Keeping
+    an act in force changes what its SR number links to, which can cut another upcoming act's path, so this
+    repeats until nothing changes; the set only grows, so it ends. It errs towards the act in force: every
+    upcoming act that cannot be linked in a round keeps its predecessor, even if keeping one would have let
+    another through.
+    """
+    keep: set[str] = set()
+    while True:
+        # For each SR number, the act not shown there: the upcoming one where the act in force is kept, and
+        # the other way round.
+        hidden = {sr if sr in keep else key for sr, key in fallbacks.items()}
+        linked = {k.removesuffix(PREV) for k in direct if k not in hidden}
+        view = {k.removesuffix(PREV): bases.get(k, []) for k in ordinances if k not in hidden}
+        reached = {sr for sr in view if sr not in linked and ordinance_parents(sr, view, linked)}
+        lost = {sr for sr in fallbacks if sr not in keep and sr not in linked and sr not in reached}
+        if not lost:
+            return keep
+        keep |= lost
+
+
 def cited_bases(sr: str, bases: dict[str, list[str]]) -> list[str]:
     """The bases ordinance_parents() starts from: those the preamble cites, generic ones only if alone."""
     cited = [b for b in bases.get(sr, []) if b != sr]
@@ -1001,12 +1028,11 @@ def main() -> int:
     unlinked = {sr: eli2url[v["eli"]] for sr, v in catalog.items()
                 if sr not in acts and not sr.startswith("0.") and v["eli"] in eli2url}
     bases = {sr: preamble_bases(pre) for sr, pre in fetch_preambles(unlinked, cache).items()}
-    # Decide each fallback before ordinances look up their bases, so that they find the act at its SR number:
-    # the upcoming act stands when it has a business or a basis; otherwise the act in force keeps its place.
-    maybe_linked = set(acts) | {sr for sr, key in fallbacks.items() if key in acts}
+    # Decide each fallback before ordinances look up their bases, so that they find the act at its SR number.
+    keep = keep_in_force(fallbacks, set(acts), set(unlinked), bases)
     restored = {}
     for sr, key in fallbacks.items():
-        if sr in acts or ordinance_parents(sr, bases, maybe_linked):
+        if sr not in keep:
             acts.pop(key, None), unlinked.pop(key, None), bases.pop(key, None), catalog.pop(key)
             continue
         restored[sr], catalog[sr] = catalog[sr], catalog.pop(key)

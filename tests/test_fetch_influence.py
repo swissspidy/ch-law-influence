@@ -180,7 +180,8 @@ def test_committed_data_shape():
     for act in acts.values():
         assert act["fedlex_url"].startswith("https://www.fedlex.admin.ch/eli/")
         assert "replaces" not in act or "in_force_from" in act
-        assert "replaced_by" not in act or ("in_force_from" not in act and act["replaced_by"]["in_force_from"])
+        # An act kept in force may itself have replaced an earlier act: predecessor and successor are independent.
+        assert "replaced_by" not in act or (act["replaced_by"]["in_force_from"] and not fi.is_upcoming(act))
         assert fi.PREV not in act["sr"]
         if "cites" in act:
             assert act["sr"] not in act["cites"] and act["cites"] != act["based_on"]
@@ -346,6 +347,27 @@ def test_short_partial_response_is_not_cached_as_no_preamble(tmp_path, monkeypat
     with pytest.raises(SystemExit):
         fi.fetch_preambles({"3.0": fi.FEDLEX_FILESTORE + "z.xml"}, tmp_path)
     assert json.loads((tmp_path / "fedlex_preambles_by_url.json").read_text(encoding="utf-8")) == {}
+
+
+def test_keep_in_force():
+    P = fi.PREV
+    # Upcoming X, Y, Z each cite the next, Z cites Q, which has a business; the acts in force at X, Y and Z
+    # have businesses of their own. Two steps reach Q from Y and Z, but X needs three: X keeps its act in force.
+    fallbacks = {"X": "X" + P, "Y": "Y" + P, "Z": "Z" + P}
+    direct = {"Q", "X" + P, "Y" + P, "Z" + P}
+    bases = {"X": ["Y"], "Y": ["Z"], "Z": ["Q"]}
+    assert fi.keep_in_force(fallbacks, direct, {"X", "Y", "Z"}, bases) == {"X"}
+    # Without Q, none of them can be linked, so all three keep their act in force. (Keeping only Z would
+    # let Y and X reach its business; erring towards the act in force still leaves every SR number a page.)
+    assert fi.keep_in_force(fallbacks, direct - {"Q"}, {"X", "Y", "Z"}, bases) == {"X", "Y", "Z"}
+    # An upcoming act with a business of its own always stands.
+    assert fi.keep_in_force({"A": "A" + P}, {"A", "A" + P}, set(), {}) == set()
+    # Keeping the act in force at B gives B other bases, which cuts C's path through B: C is kept too.
+    fallbacks = {"B": "B" + P, "C": "C" + P}
+    ordinances = {"B", "B" + P, "C", "C" + P}
+    bases = {"B": ["Q"], "B" + P: ["R"], "C": ["B"], "C" + P: []}
+    assert fi.keep_in_force(fallbacks, {"Q"}, ordinances, bases) == set()
+    assert fi.keep_in_force(fallbacks, set(), ordinances, bases) == {"B", "C"}
 
 
 def test_act_record_names_replacements_shallowly():
