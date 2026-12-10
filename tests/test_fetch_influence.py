@@ -124,7 +124,7 @@ def test_fetch_active_acts_status_and_dates(tmp_path):
     # ... keeping the replaced act's own predecessor, so consultations on either still reach the SR number
     assert got["814.621"]["replaces"]["eli"] == E + "6" and got["814.621"]["replaces"]["abbr"] == "VGV"
     assert got["814.621"]["replaces"]["replaces"]["eli"] == E + "13"
-    assert json.loads((tmp_path / "fedlex_active_acts_v2.json").read_text(encoding="utf-8")) == got
+    assert json.loads((tmp_path / fi.CATALOGUE).read_text(encoding="utf-8")) == got
 
 
 def test_web_url():

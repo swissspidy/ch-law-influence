@@ -97,6 +97,12 @@ def norm_business(pid: str) -> str | None:
 
 # ---------------------------------------------------------------- 1. Fedlex
 
+# Versioned: v2 adds acts not yet in force and replacements, so a catalogue cached before is not reused.
+CATALOGUE = "fedlex_active_acts_v2.json"
+# Caches that must match the catalogue: links of the acts it selects, and XML of its upcoming acts.
+CATALOGUE_DEPENDENT = ("fedlex_act_business.json", "fedlex_first_xml_urls.json")
+
+
 def fetch_active_acts(cache: Path) -> dict[str, dict]:
     """SR number -> {eli, title, abbr} for every act of the Classified Compilation in force today, and for
     every act already published with a date on which it will enter into force.
@@ -114,8 +120,7 @@ def fetch_active_acts(cache: Path) -> dict[str, dict]:
     new one began, or the day before) names it under `replaces` too, with its own `in_force_from`, so that
     consultations Fedlex links only to the old act still reach the SR number after the change.
     """
-    # Versioned: v2 adds acts not yet in force and replacements, so a catalogue cached before is not reused.
-    path = cache / "fedlex_active_acts_v2.json"
+    path = cache / CATALOGUE
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))
     q = """PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>
@@ -952,6 +957,10 @@ def main() -> int:
     if args.refresh:
         for f in cache.glob("*.json"):
             f.unlink()
+    elif not (cache / CATALOGUE).exists():
+        # A new catalogue may select acts that caches built with an older one know nothing of.
+        for name in CATALOGUE_DEPENDENT:
+            (cache / name).unlink(missing_ok=True)
 
     catalog = fetch_active_acts(cache)
     # The act in force today that an upcoming act replaces is linked too, under a key of its own, so that
