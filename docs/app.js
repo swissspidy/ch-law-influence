@@ -452,7 +452,7 @@
                 mine.some(v => !v.attributed) ? el('p', { class: 'muted', text: '* One of several bills in this business; it may not be the one that changed this act. Not counted in the summary.' }) : null) : null,
               el('p', {}, el('a', { href: `#/person/${pid}`, text: `All about ${p.name} →` }))));
         }));
-        if (focused) box.querySelector(`details[data-pid="${focused}"] > summary`)?.focus();
+        if (focused) box.querySelector(`details[data-pid="${focused}"] > summary`)?.focus({ preventScroll: true });
       };
       onlyMatch.addEventListener('change', draw);
       draw();
