@@ -31,11 +31,13 @@ import argparse
 import concurrent.futures
 import csv
 import datetime
+import http.client
 import io
 import json
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -130,6 +132,159 @@ SELECT DISTINCT ?act ?sr ?status ?entry ?end ?title ?abbr WHERE {
     out = {sr: v for sr, (_, v) in sorted(best.items())}
     path.write_text(json.dumps(out, ensure_ascii=False, indent=0), encoding="utf-8")
     return out
+
+
+def fetch_xml_urls(cache: Path) -> dict[str, str]:
+    """eli/cc/... -> URL of the German XML of the consolidation that applies today (domestic acts)."""
+    path = cache / "fedlex_xml_urls.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    today = datetime.date.today().isoformat()
+    q = f"""PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>
+PREFIX skos:<http://www.w3.org/2004/02/skos/core#>
+PREFIX xsd:<http://www.w3.org/2001/XMLSchema#>
+SELECT DISTINCT ?act ?dateApp ?url WHERE {{
+  ?act a jolux:ConsolidationAbstract ;
+       jolux:classifiedByTaxonomyEntry/skos:notation ?sr .
+  FILTER(!STRSTARTS(STR(?sr), "0."))
+  ?cons jolux:isMemberOf ?act ; jolux:dateApplicability ?dateApp ; jolux:isRealizedBy ?e .
+  FILTER(?dateApp <= "{today}"^^xsd:date)
+  OPTIONAL {{ ?cons jolux:dateEndApplicability ?dateEnd }}
+  FILTER(!BOUND(?dateEnd) || ?dateEnd >= "{today}"^^xsd:date)
+  ?e jolux:language <http://publications.europa.eu/resource/authority/language/DEU> ; jolux:isEmbodiedBy ?m .
+  ?m jolux:userFormat <https://fedlex.data.admin.ch/vocabulary/user-format/xml> ; jolux:isExemplifiedBy ?url .
+}}"""
+    print("[fedlex] current XML manifestations ...")
+    best: dict[str, tuple[str, str]] = {}
+    for r in sparql_csv(q):
+        # Latest applicable consolidation; among re-issued files of one date, the highest revision ("-xml-2.xml").
+        key = (r["dateApp"][:10], int((re.search(r"-xml-(\d+)\.xml$", r["url"]) or [0, 0])[1]))
+        if r["act"] not in best or key > best[r["act"]][0]:
+            best[r["act"]] = (key, r["url"])
+    out = {act: url for act, (_, url) in sorted(best.items())}
+    path.write_text(json.dumps(out, indent=0), encoding="utf-8")
+    return out
+
+
+# Fedlex marks cited acts either with a fedlex:rs attribute or as "SR <b>832.10</b>" in a footnote.
+PREAMBLE_SR = re.compile(r'fedlex:rs="([^"]+)"|\bSR\s*(?:<[^>]+>\s*)*(\d[\d.]*\d|\d)')
+
+
+def extract_preamble(xml_head: str) -> str | None:
+    """The act's preamble (Ingress) markup; "" if it has none; None if `xml_head` stops before its end."""
+    i = xml_head.find("<preamble")
+    if i < 0:
+        return "" if "<body" in xml_head else None
+    j = xml_head.find("</preamble>", i)
+    return None if j < 0 else xml_head[i:j + len("</preamble>")]
+
+
+def preamble_bases(preamble: str) -> list[str]:
+    """SR numbers a preamble cites, in order of first mention."""
+    out: list[str] = []
+    for a, b in PREAMBLE_SR.findall(preamble):
+        sr = (a or b).strip().rstrip(".")
+        if sr and sr not in out:
+            out.append(sr)
+    return out
+
+
+FEDLEX_FILESTORE = "https://fedlex.data.admin.ch/filestore/"
+
+
+class _FilestoreRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only within the Fedlex filestore."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith(FEDLEX_FILESTORE):
+            raise urllib.error.HTTPError(newurl, code, f"redirect outside the Fedlex filestore: {newurl}", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_filestore = urllib.request.build_opener(_FilestoreRedirects)
+
+
+def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict[str, str]:
+    """SR -> preamble markup, for acts given as SR -> XML URL.
+
+    Only the start of each file is downloaded (HTTP range requests): the preamble precedes the body.
+    """
+    path = cache / "fedlex_preambles.json"
+    have: dict[str, str] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    todo = sorted(sr for sr in acts if sr not in have)
+    print(f"[fedlex] preambles: {len(have)} cached, {len(todo)} to fetch")
+
+    def one(sr: str) -> tuple[str, str]:
+        url = acts[sr]
+        if not url.startswith(FEDLEX_FILESTORE):
+            raise ValueError(f"{sr}: unexpected XML location {url}")
+        for size in (65536, 524288, 4194304):
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Range": f"bytes=0-{size - 1}"})
+            for attempt in range(4):
+                try:
+                    with _filestore.open(req, timeout=120) as r:
+                        expected = int(r.headers.get("Content-Length") or -1)
+                        # Read no more than asked for, in case the server ignores the range.
+                        raw = r.read(size)
+                    if 0 <= len(raw) < min(expected, size):  # connection closed early: retry, don't cache
+                        raise http.client.IncompleteRead(raw, min(expected, size) - len(raw))
+                    break
+                except Exception:
+                    if attempt == 3:
+                        raise
+                    time.sleep(2 ** attempt)
+            pre = extract_preamble(raw.decode("utf-8", errors="replace"))
+            if pre is not None:
+                return sr, pre
+            if len(raw) < size:  # bytes, not characters: the whole file was read
+                return sr, ""
+        # Still no end of preamble or start of body after the largest range: don't cache that as "none".
+        raise ValueError(f"{sr}: preamble not found within {size} bytes")
+
+    failed: list[str] = []
+    with concurrent.futures.ThreadPoolExecutor(workers) as ex:
+        futs = [ex.submit(one, sr) for sr in todo]
+        for n, fut in enumerate(concurrent.futures.as_completed(futs), 1):
+            try:
+                sr, pre = fut.result()
+                have[sr] = pre
+            except Exception as e:  # noqa: BLE001
+                failed.append(str(e))
+            if n % 200 == 0:
+                path.write_text(json.dumps(have, ensure_ascii=False, indent=0), encoding="utf-8")
+    path.write_text(json.dumps(have, ensure_ascii=False, indent=0), encoding="utf-8")
+    if failed:
+        raise SystemExit(f"[fedlex] {len(failed)} preamble downloads failed, e.g. {failed[0]}; rerun to retry")
+    return have
+
+
+# Laws many ordinances cite for procedure or organisation only. They are ignored as a basis when an act
+# cites another, substantive law too.
+GENERIC_BASES = {"101", "172.010", "172.021", "611.0", "172.220.1"}
+
+
+def ordinance_parents(sr: str, bases: dict[str, list[str]], linked: set[str], depth: int = 2) -> list[str]:
+    """The acts with parliamentary businesses that an act rests on, following ordinances that themselves
+    rest on ordinances up to `depth` steps. Generic bases count only when nothing else is cited."""
+    cited = [b for b in bases.get(sr, []) if b != sr]
+    specific = [b for b in cited if b not in GENERIC_BASES]
+    out: list[str] = []
+    for b in specific or cited:
+        if b in linked:
+            found = [b]
+        elif depth > 1:
+            found = ordinance_parents(b, bases, linked, depth - 1)
+        else:
+            found = []
+        for f in found:
+            if f not in out:
+                out.append(f)
+    return out
+
+
+def cited_bases(sr: str, bases: dict[str, list[str]]) -> list[str]:
+    """The bases ordinance_parents() starts from: those the preamble cites, generic ones only if alone."""
+    cited = [b for b in bases.get(sr, []) if b != sr]
+    return [b for b in cited if b not in GENERIC_BASES] or cited
 
 
 def fetch_act_businesses(cache: Path) -> dict[str, set[str]]:
@@ -545,6 +700,35 @@ def main() -> int:
             "businesses": businesses, "committees": comms,
         }
 
+    # Acts without a parliamentary business of their own (mostly Federal Council ordinances) inherit the
+    # committees of the laws their preamble cites as their basis.
+    eli2url = fetch_xml_urls(cache)
+    unlinked = {sr: eli2url[v["eli"]] for sr, v in catalog.items()
+                if sr not in acts and not sr.startswith("0.") and v["eli"] in eli2url}
+    bases = {sr: preamble_bases(pre) for sr, pre in fetch_preambles(unlinked, cache).items()}
+    linked = set(acts)
+    inherited = 0
+    for sr in sorted(unlinked):
+        parents = ordinance_parents(sr, bases, linked)
+        if not parents:
+            continue
+        comms, seen = [], set()
+        for p in parents:
+            for c in acts[p]["committees"]:
+                if c["parlament_committee_number"] not in seen:
+                    seen.add(c["parlament_committee_number"])
+                    comms.append({**c, "via": p})
+        acts[sr] = {
+            "sr": sr, "abbr": catalog[sr]["abbr"], "title": catalog[sr]["title"], "eli": catalog[sr]["eli"],
+            "fedlex_url": catalog[sr]["eli"].replace("https://fedlex.data.admin.ch/eli/", "https://www.fedlex.admin.ch/eli/") + "/de",
+            "businesses": [], "committees": comms, "based_on": parents,
+        }
+        if (cites := cited_bases(sr, bases)) != parents:
+            # Reached partly through other ordinances (or some cited acts have no committees): say both.
+            acts[sr]["cites"] = cites
+        inherited += 1
+    print(f"[join] {inherited} more acts linked through the laws they are based on")
+
     used = {pid for a in acts.values() for c in a["committees"] for pid in c["members"]}
     out = {
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -557,12 +741,13 @@ def main() -> int:
         },
         "caveats": [
             "Committee members and interests are the CURRENT ones, not those at the time a business was debated.",
-            "Only acts amended or enacted via a business that Fedlex links to Curia Vista are covered (about a quarter from 2019 on, the rest mostly 2000-2018).",
+            "Acts are linked through the parliamentary businesses that Fedlex ties to them. Ordinances, which"
+            " parliament doesn't vote on, inherit the committees of the laws their preamble cites as their basis.",
             "A declared interest is a disclosed fact, not evidence of improper influence.",
             "Final votes are shown only for members still in office. Council of States final votes are matched"
             " to bills by order when a business has several bills.",
         ],
-        "stats": {"acts": len(acts), "businesses": len(numbers), "persons": len(used)},
+        "stats": {"acts": len(acts), "acts_via_basis": inherited, "businesses": len(numbers), "persons": len(used)},
         "acts": acts,
         "persons": {pid: persons[pid] for pid in sorted(used, key=int)},
     }

@@ -113,8 +113,26 @@
     root.append(
       el('h2', { text: `SR ${a.sr}${a.abbr ? ' · ' + a.abbr : ''}` }),
       el('p', {}, el('a', { href: a.fedlex_url, text: a.title })),
-      el('h2', { text: 'Parliamentary businesses' }),
     );
+    if (a.based_on) {
+      // No business is linked to this act (mostly ordinances); its committees come from the law(s) its preamble cites.
+      const link = (p) => { const pa = data.acts[p]; return pa ? el('a', { href: `#${p}`, text: pa.abbr ? `${pa.abbr} (SR ${p})` : `SR ${p}` }) : el('span', { text: `SR ${p}` }); };
+      const list = (xs, to) => xs.forEach((p, i) => to.append(i ? (i === xs.length - 1 ? ' and ' : ', ') : '', link(p)));
+      const basis = el('p', {}, 'No parliamentary business is linked to this act directly. ');
+      if (a.cites) {
+        // Some cited acts are ordinances themselves: name what the preamble cites, then the laws reached.
+        basis.append('Its preamble cites ');
+        list(a.cites, basis);
+        basis.append('. Following those back, it rests on ');
+      } else {
+        basis.append('Its preamble names it as based on ');
+      }
+      list(a.based_on, basis);
+      basis.append(`. The committees below are the ones that handled ${a.based_on.length > 1 ? 'those laws' : 'that law'}.`);
+      root.append(basis);
+    } else {
+      root.append(el('h2', { text: 'Parliamentary businesses' }));
+    }
     const bl = el('ul', { class: 'plain' });
     a.businesses.forEach(b => {
       const fv = el('ul', { class: 'plain muted' });
@@ -132,7 +150,7 @@
 
     a.committees.forEach(c => {
       root.append(el('h2', { text: `${c.abbr} — ${c.name}` }),
-        el('p', { class: 'muted', text: `Pre-consulted ${c.businesses} business(es) on this act, last ${c.last_preconsultation || 'n/a'}. ` +
+        el('p', { class: 'muted', text: `Pre-consulted ${c.businesses} business(es) on ${c.via ? 'SR ' + c.via : 'this act'}, last ${c.last_preconsultation || 'n/a'}. ` +
           `${c.members.length} current members; ${c.sector_matched_interests} mandates in sectors this committee oversees (highlighted).` }));
       const onlyMatch = el('input', { type: 'checkbox', id: `m-${c.abbr}` });
       root.append(el('label', { for: `m-${c.abbr}` }, onlyMatch, ' only show mandates in this committee\'s sectors'));
