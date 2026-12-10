@@ -47,6 +47,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FEDLEX = "https://fedlex.data.admin.ch/sparqlendpoint"
 ODATA = "https://ws.parlament.ch/odata.svc"
 OPD = "https://api.openparldata.ch/v1"
+PARLIAMENTARY_GROUPS = ("Parlamentarische Gruppe", "Parlamentarische Freundschaftsgruppe")
 LW_EXPORT = "https://cms.lobbywatch.ch/sites/lobbywatch.ch/files/exports/lobbywatch_export_flat.json.zip"
 UA = "ch-law-influence/0.1 (+https://github.com/swissspidy/ch-law-influence)"
 ELI = "https://fedlex.data.admin.ch/eli/"
@@ -578,11 +579,17 @@ def build_people(lw: dict[str, list[dict]]) -> tuple[dict, dict, dict, dict]:
             orgs[oid] = {
                 "name": o.get("anzeige_name_de") or o.get("name_de") or o.get("name"),
                 "uid": o.get("uid"),
+                # Lobbywatch's legal form; "Parlamentarische Gruppe" entries are cross-party groups of
+                # members of parliament named after their topic (e.g. "Sport"), not companies or clubs.
+                "legal_form": o.get("rechtsform"),
                 "lobby_group": g.get("name_de"),
                 "sector": b.get("name_de"),
                 # Lobbywatch committee ids of the committees that oversee this sector.
                 "sector_committees": sorted({k for k in (b.get("kommission_id"), b.get("kommission2_id")) if k}),
             }
+            if o.get("rechtsform") in PARLIAMENTARY_GROUPS and o.get("homepage"):
+                # A group's homepage is usually that of the interest group running its secretariat.
+                orgs[oid]["homepage"] = o["homepage"]
         return {"org_id": oid}
 
     committees = {}
@@ -746,6 +753,11 @@ def main() -> int:
             acts[sr]["cites"] = cites
         inherited += 1
     print(f"[join] {inherited} more acts linked through the laws they are based on")
+
+    # Publish only the final votes some act points to; the rest concern bills outside this dataset.
+    used_votes = {v["id"] for a in acts.values() for b in a["businesses"] for v in b["votes"]}
+    for b in biz_out.values():
+        b["final_votes"] = [v for v in b["final_votes"] if v["id"] in used_votes]
 
     # Committees once, rather than copied into every act they handled.
     comm_out = {}
