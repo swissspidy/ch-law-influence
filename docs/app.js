@@ -12,6 +12,8 @@
     return e;
   };
   const view = $('#view');
+  // Optional sections are written as `cond ? node : null`; leave those out rather than print "null".
+  const show = (...nodes) => view.replaceChildren(...nodes.flat(Infinity).filter(x => x != null && x !== false));
   let data;
   try {
     data = await (await fetch('data/influence.json?v=3')).json();
@@ -65,7 +67,9 @@
   const orgName = (id) => {
     const name = O[id]?.name || '(organisation not yet published by Lobbywatch)';
     const kind = orgKind(id);
-    return kind && !name.toLowerCase().includes(kind.split(' ')[0].toLowerCase()) ? `${kind} “${name}”` : name;
+    // Prefix bare topic names ("Sport"), not names that already say what they are ("Parlamentarische Gruppe Ostschweiz").
+    return kind && kind !== ORG_KINDS['Ausserparlamentarische Kommission'] && !/parl\w*ment|gruppe|groupe|freundschaft|amiti/i.test(name)
+      ? `${kind} “${name}”` : name;
   };
   const actLabel = (sr) => { const a = A[sr]; return a ? `${a.abbr ? a.abbr + ' · ' : ''}SR ${sr}` : `SR ${sr}`; };
   const fedlexUrl = (a) => a.fedlex_url;
@@ -74,9 +78,9 @@
   // ------------------------------------------------------------ links & bits
   const lawLink = (sr, text) => el('a', { href: `#/law/${sr}`, text: text || actLabel(sr) });
   const personLink = (pid) => el('a', { href: `#/person/${pid}`, text: P[pid] ? P[pid].name : pid });
+  // Link only web addresses from the export, never another scheme (javascript:, data:, …).
+  const webUrl = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
   const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
-  // Optional sections are written as `cond ? node : null`; leave those out rather than print "null".
-  const show = (...nodes) => view.replaceChildren(...nodes.flat(Infinity).filter(x => x != null && x !== false));
   const orgLink = (id) => el('a', { href: `#/org/${id}`, text: orgName(id) });
   const commLink = (n, long) => el('a', { href: `#/committee/${n}`, text: long ? `${C[n].abbr} — ${C[n].name}` : C[n].abbr, title: C[n].name });
   const bizLink = (number) => {
@@ -203,7 +207,7 @@
       el('p', { class: 'muted', text: 'Cross-party clubs of members of parliament on one topic. Membership is usually unpaid, but an interest group often runs the secretariat; the linked site is the one Lobbywatch records for the group.' }),
       table(['Group', 'Sector', 'Members', 'Linked site'], groups.map(o => tr(
         orgLink(o.id), O[o.id].sector || '', String(o.mps.size),
-        O[o.id].homepage ? el('a', { href: O[o.id].homepage, rel: 'noopener', text: hostOf(O[o.id].homepage) }) : ''))),
+        webUrl(O[o.id].homepage) ? el('a', { href: webUrl(O[o.id].homepage), rel: 'noopener', text: hostOf(O[o.id].homepage) }) : ''))),
       el('h2', { text: 'Sectors by number of paid mandates' }),
       table(['Sector', 'Paid mandates', 'All mandates'], sectorRows.map(([s, v]) => tr(
         s, el('td', {}, el('span', { class: 'bar', style: `--w:${pct(v.paid / maxPaid)}` }), ' ', String(v.paid)), String(v.all)))),
@@ -382,7 +386,7 @@
         ? el('p', { class: 'how' }, o.legal_form === 'Parlamentarische Gruppe'
           ? 'A parliamentary group: a cross-party club of members of parliament on one topic. It is not a company or association. Its secretariat is often run by an interest group'
           : 'A parliamentary friendship group: members of parliament who keep ties with another country. Its secretariat is often run by an embassy or an interest group',
-          o.homepage ? [', here linked to ', el('a', { href: o.homepage, rel: 'noopener', text: hostOf(o.homepage) }), '.'] : '.')
+          webUrl(o.homepage) ? [', here linked to ', el('a', { href: webUrl(o.homepage), rel: 'noopener', text: hostOf(o.homepage) }), '.'] : '.')
         : o.legal_form ? el('p', { class: 'muted', text: `Legal form: ${LEGAL_FORMS[o.legal_form] || o.legal_form}` }) : null,
       el('div', { class: 'stats' },
         stat(new Set(ms.map(x => x.pid)).size, 'members with a mandate', `${ms.filter(x => isPaid(x.i)).length} paid`),
