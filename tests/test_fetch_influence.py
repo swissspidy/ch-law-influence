@@ -186,8 +186,10 @@ def test_fetch_preambles_retries_truncated_range(tmp_path, monkeypatch):
     calls = []
 
     class Resp:
-        def __init__(self, body, length):
-            self.body, self.headers = body, {"Content-Length": str(length)}
+        def __init__(self, body, length, total=None):
+            self.status = 206
+            self.body, self.headers = body, {"Content-Length": str(length),
+                                             "Content-Range": f"bytes 0-{length - 1}/{total or len(full)}"}
         def __enter__(self):
             return self
         def __exit__(self, *a):
@@ -208,7 +210,7 @@ def test_fetch_preambles_retries_truncated_range(tmp_path, monkeypatch):
     no_pre = ("<akn>" + "ü" * 40000).encode()[:65536]
     def short_file(req, timeout):
         body = no_pre if req.get_header("Range") == "bytes=0-65535" else no_pre + b"<body/>"
-        return Resp(body, len(body))  # a 206 advertises the length of the part it sends
+        return Resp(body, len(body), total=len(no_pre) + 7)
     monkeypatch.setattr(fi._filestore, "open", short_file)
     assert fi.fetch_preambles({"2.0": fi.FEDLEX_FILESTORE + "y.xml"}, tmp_path)["2.0"] == ""
     # The cache is keyed by XML URL: a new consolidation of an act is fetched again.
@@ -223,3 +225,27 @@ def test_filestore_redirects_stay_on_fedlex():
     assert h.redirect_request(req, None, 302, "", {}, fi.FEDLEX_FILESTORE + "b.xml").full_url.endswith("b.xml")
     with pytest.raises(fi.urllib.error.HTTPError):
         h.redirect_request(req, None, 302, "", {}, "https://example.org/b.xml")
+
+
+def test_file_size():
+    assert fi.file_size(206, {"Content-Range": "bytes 0-65535/123456"}) == 123456
+    assert fi.file_size(206, {"Content-Range": "bytes 0-65535/*"}) is None
+    assert fi.file_size(200, {"Content-Length": "500"}) == 500
+    assert fi.file_size(200, {}) is None
+
+
+def test_short_partial_response_is_not_cached_as_no_preamble(tmp_path, monkeypatch):
+    class Resp:
+        status = 206
+        headers = {"Content-Length": "100", "Content-Range": "bytes 0-99/1000000"}
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self, n):
+            return b"<akn>" + b"x" * 95  # complete as advertised, but only part of the file
+
+    monkeypatch.setattr(fi._filestore, "open", lambda req, timeout: Resp())
+    with pytest.raises(SystemExit):
+        fi.fetch_preambles({"3.0": fi.FEDLEX_FILESTORE + "z.xml"}, tmp_path)
+    assert json.loads((tmp_path / "fedlex_preambles_by_url.json").read_text(encoding="utf-8")) == {}

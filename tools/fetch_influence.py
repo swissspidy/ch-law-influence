@@ -203,6 +203,15 @@ class _FilestoreRedirects(urllib.request.HTTPRedirectHandler):
 _filestore = urllib.request.build_opener(_FilestoreRedirects)
 
 
+def file_size(status: int, headers) -> int | None:
+    """Size of the whole file behind a (possibly partial) response, if the server says."""
+    m = re.fullmatch(r"bytes \d+-\d+/(\d+)", headers.get("Content-Range") or "")
+    if status == 206:
+        return int(m.group(1)) if m else None
+    length = headers.get("Content-Length")
+    return int(length) if status == 200 and length else None
+
+
 def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict[str, str]:
     """SR -> preamble markup, for acts given as SR -> XML URL.
 
@@ -224,6 +233,7 @@ def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict
                 try:
                     with _filestore.open(req, timeout=120) as r:
                         expected = int(r.headers.get("Content-Length") or -1)
+                        total = file_size(r.status, r.headers)
                         # Read no more than asked for, in case the server ignores the range.
                         raw = r.read(size)
                     if 0 <= len(raw) < min(expected, size):  # connection closed early: retry, don't cache
@@ -236,7 +246,7 @@ def fetch_preambles(acts: dict[str, str], cache: Path, workers: int = 8) -> dict
             pre = extract_preamble(raw.decode("utf-8", errors="replace"))
             if pre is not None:
                 return sr, pre
-            if len(raw) < size:  # bytes, not characters: the whole file was read
+            if total is not None and len(raw) >= total:  # the whole file was read: it has no preamble
                 return sr, ""
         # Still no end of preamble or start of body after the largest range: don't cache that as "none".
         raise ValueError(f"{sr}: preamble not found within {size} bytes")
