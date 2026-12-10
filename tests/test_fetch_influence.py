@@ -100,10 +100,22 @@ def test_fetch_active_acts_status_and_dates(tmp_path):
         {"act": E + "8", "sr": "814.621", "status": s4, "entry": "2999-01-01", "end": "", "title": "Later", "abbr": ""},
         # not yet in force, but no date set
         {"act": E + "9", "sr": "0.4", "status": s4, "entry": "", "end": "", "title": "Z", "abbr": ""},
+        # in force since 2022, after an act that ended the day before
+        {"act": E + "10", "sr": "412.1", "status": s0, "entry": "2022-01-01", "end": "", "title": "New", "abbr": ""},
     ]
-    with mock.patch.object(fi, "sparql_csv", return_value=rows):
+    ended = [
+        {"act": E + "11", "sr": "412.1", "end": "2021-12-31", "title": "Old", "abbr": "O"},
+        # ended long before the act in force began: not its direct predecessor
+        {"act": E + "12", "sr": "101", "end": "1999-12-31", "title": "aBV", "abbr": "aBV"},
+        # the act a not-yet-in-force act replaces keeps that link
+        {"act": E + "13", "sr": "814.621", "end": "2000-01-01", "title": "Older", "abbr": ""},
+    ]
+    with mock.patch.object(fi, "sparql_csv", side_effect=[rows, ended]):
         got = fi.fetch_active_acts(tmp_path)
-    assert set(got) == {"101", "0.1", "0.3", "814.621"}
+    assert set(got) == {"101", "0.1", "0.3", "814.621", "412.1"}
+    assert got["412.1"]["in_force_from"] == "2022-01-01"
+    assert got["412.1"]["replaces"] == {"eli": E + "11", "title": "Old", "abbr": "O"}
+    assert not fi.is_upcoming(got["412.1"]) and fi.is_upcoming(got["814.621"])
     assert got["0.1"]["eli"] == E + "5" and got["0.1"]["abbr"] is None
     assert "in_force_from" not in got["101"]
     assert got["0.3"]["in_force_from"] == "2999-01-01" and "replaces" not in got["0.3"]
@@ -166,6 +178,8 @@ def test_committed_data_shape():
     for act in acts.values():
         assert act["fedlex_url"].startswith("https://www.fedlex.admin.ch/eli/")
         assert "replaces" not in act or "in_force_from" in act
+        assert "replaced_by" not in act or ("in_force_from" not in act and act["replaced_by"]["in_force_from"])
+        assert fi.PREV not in act["sr"]
         if "cites" in act:
             assert act["sr"] not in act["cites"] and act["cites"] != act["based_on"]
         for parent in act.get("based_on", []):

@@ -175,8 +175,9 @@
   const actLabel = (sr) => { const a = A[sr]; return a ? `${a.abbr ? a.abbr + ' · ' : ''}SR ${sr}` : `SR ${sr}`; };
   const fedlexUrl = (a) => a.fedlex_url;
   // Acts published with a later date of entry into force carry it; the data is refreshed weekly, so compare with today here.
-  const todayISO = new Date().toLocaleDateString('sv-SE');  // YYYY-MM-DD, local time
-  const isUpcoming = (a) => !!a.in_force_from && a.in_force_from > todayISO;
+  // Today is read on every call, so a page left open past midnight shows the new state on its next render.
+  const todayISO = () => new Date().toLocaleDateString('sv-SE');  // YYYY-MM-DD, local time
+  const isUpcoming = (a) => !!a.in_force_from && a.in_force_from > todayISO();
   const longDate = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
   const plural = (n, one, many = one + 's') => `${n.toLocaleString('de-CH')} ${n === 1 ? one : many}`;
 
@@ -401,6 +402,11 @@
         a.replaces ? [` It ${isUpcoming(a) ? 'replaces' : 'replaced'} `,
           el('a', { href: a.replaces.fedlex_url, text: a.replaces.title || a.replaces.abbr || 'the act' }),
           isUpcoming(a) ? ', which applies until then under the same SR number.' : ' under the same SR number.'] : null) : null,
+      // The act in force, kept because nothing links the act that replaces it yet.
+      a.replaced_by ? el('p', { class: 'note' },
+        isUpcoming(a.replaced_by) ? 'It will be replaced on ' : 'It was replaced on ', el('strong', { text: longDate(a.replaced_by.in_force_from) }), ' by ',
+        el('a', { href: a.replaced_by.fedlex_url, text: a.replaced_by.title || a.replaced_by.abbr || 'a new act' }),
+        ' under the same SR number. Nothing links that act to parliament yet, so this page shows the act it replaces.') : null,
       el('div', { class: 'stats' },
         stat(comms.length, comms.length === 1 ? 'committee' : 'committees', a.based_on ? 'handled the laws it rests on' : 'pre-consulted it'),
         thenAll.size ? stat(thenAll.size, 'members when debated', `${stillAll.length} still in parliament`) : null,

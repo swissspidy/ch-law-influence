@@ -53,6 +53,7 @@ UA = "ch-law-influence/0.1 (+https://github.com/swissspidy/ch-law-influence)"
 ELI = "https://fedlex.data.admin.ch/eli/"
 IN_FORCE = "https://fedlex.data.admin.ch/vocabulary/enforcement-status/0"
 NOT_YET_IN_FORCE = "https://fedlex.data.admin.ch/vocabulary/enforcement-status/4"
+PREV = "#in-force"  # suffix of the catalogue key under which the act an upcoming act replaces is kept
 
 LW_TABLES = [
     "parlamentarier", "partei", "kommission", "in_kommission", "interessenbindung",
@@ -108,6 +109,10 @@ def fetch_active_acts(cache: Path) -> dict[str, dict]:
     is listed with `in_force_from`. When it takes over the SR number of an act in force today (a total
     revision, or a new ordinance that replaces an old one), it takes that act's place, which is kept under
     `replaces`.
+
+    An act in force that directly replaced another under the same SR number (the old one ended the day the
+    new one began, or the day before) names it under `replaces` too, with its own `in_force_from`, so that
+    consultations Fedlex links only to the old act still reach the SR number after the change.
     """
     path = cache / "fedlex_active_acts.json"
     if path.exists():
@@ -148,9 +153,31 @@ SELECT DISTINCT ?act ?sr ?status ?entry ?end ?title ?abbr WHERE {
         if sr not in best or key > best[sr][0]:
             best[sr] = (key, info)
     out = {sr: v for sr, (_, v) in best.items()}
+    entries = {sr: key[1] for sr, (key, _) in best.items()}
+    q_ended = """PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>
+PREFIX skos:<http://www.w3.org/2004/02/skos/core#>
+SELECT DISTINCT ?act ?sr ?end ?title ?abbr WHERE {
+  ?act a jolux:ConsolidationAbstract ;
+       jolux:classifiedByTaxonomyEntry/skos:notation ?sr ;
+       jolux:dateNoLongerInForce ?end ;
+       jolux:isRealizedBy ?e .
+  ?e jolux:language <http://publications.europa.eu/resource/authority/language/DEU> .
+  OPTIONAL { ?e jolux:title ?title }
+  OPTIONAL { ?e jolux:titleShort ?abbr }
+}"""
+    print("[fedlex] acts replaced under the same SR number ...")
+    for r in sparql_csv(q_ended):
+        sr, end = r["sr"].strip(), r["end"][:10]
+        entry = entries.get(sr)
+        if not entry or not end or sr not in out or out[sr]["eli"] == r["act"] or "replaces" in out[sr]:
+            continue
+        day_before = (datetime.date.fromisoformat(entry) - datetime.timedelta(days=1)).isoformat()
+        if end in (entry, day_before):
+            out[sr] = out[sr] | {"in_force_from": entry, "replaces": {
+                "eli": r["act"], "title": (r["title"] or "").strip() or None, "abbr": (r["abbr"] or "").strip() or None}}
     for sr, (_, v) in upcoming.items():
         if sr in out and out[sr]["eli"] != v["eli"]:
-            v["replaces"] = out[sr]
+            v["replaces"] = {k: out[sr][k] for k in ("eli", "title", "abbr")}
         out[sr] = v
     out = dict(sorted(out.items()))
     path.write_text(json.dumps(out, ensure_ascii=False, indent=0), encoding="utf-8")
@@ -849,6 +876,11 @@ def details_path(out: Path) -> Path:
     return out.with_name(out.stem + "-details" + out.suffix)
 
 
+def is_upcoming(act: dict) -> bool:
+    """Whether a catalogue entry enters into force after today."""
+    return (act.get("in_force_from") or "") > datetime.date.today().isoformat()
+
+
 def reader_url(eli: str) -> str:
     """Human-facing Fedlex page; the fedlex.data.admin.ch ELI URI is an RDF identifier, not a reader page."""
     return eli.replace("https://fedlex.data.admin.ch/eli/", "https://www.fedlex.admin.ch/eli/") + "/de"
@@ -894,6 +926,10 @@ def main() -> int:
             f.unlink()
 
     catalog = fetch_active_acts(cache)
+    # The act in force today that an upcoming act replaces is linked too, under a key of its own, so that
+    # its page stays if the upcoming act turns out to have no business and no basis to inherit from.
+    fallbacks = {sr: sr + PREV for sr, v in catalog.items() if is_upcoming(v) and v.get("replaces")}
+    catalog |= {key: catalog[sr]["replaces"] for sr, key in fallbacks.items()}
     eli2sr = {v["eli"]: sr for sr, v in catalog.items()}
 
     act_biz = fetch_act_businesses(cache)
@@ -960,13 +996,12 @@ def main() -> int:
 
     # Acts without a parliamentary business of their own (mostly Federal Council ordinances) inherit the
     # committees of the laws their preamble cites as their basis.
-    eli2url = fetch_xml_urls(cache) | fetch_first_xml_urls(
-        [v["eli"] for v in catalog.values() if v.get("in_force_from")], cache)
+    eli2url = fetch_first_xml_urls(
+        [v["eli"] for v in catalog.values() if is_upcoming(v)], cache) | fetch_xml_urls(cache)
     unlinked = {sr: eli2url[v["eli"]] for sr, v in catalog.items()
                 if sr not in acts and not sr.startswith("0.") and v["eli"] in eli2url}
     bases = {sr: preamble_bases(pre) for sr, pre in fetch_preambles(unlinked, cache).items()}
     linked = set(acts)
-    inherited = 0
     for sr in sorted(unlinked):
         parents = ordinance_parents(sr, bases, linked)
         if not parents:
@@ -981,7 +1016,13 @@ def main() -> int:
         if (cites := cited_bases(sr, bases)) != parents:
             # Reached partly through other ordinances (or some cited acts have no committees): say both.
             acts[sr]["cites"] = cites
-        inherited += 1
+    for sr, key in fallbacks.items():
+        prev = acts.pop(key, None)
+        if prev and sr not in acts:
+            succ = act_record(sr, catalog[sr])
+            acts[sr] = prev | {"sr": sr, "replaced_by": {k: succ[k] for k in ("abbr", "title", "eli", "fedlex_url", "in_force_from")}}
+            print(f"[join] {sr}: nothing links the act replacing it yet; keeping the act in force")
+    inherited = sum(1 for a in acts.values() if "based_on" in a)
     print(f"[join] {inherited} more acts linked through the laws they are based on")
 
     # Public consultations on changes to each act: who was asked, and who answered, is in the documents
@@ -990,6 +1031,7 @@ def main() -> int:
     # Consultations on the act a not-yet-in-force act replaces concern the act at that SR number too (they
     # are often the consultation on the replacement itself).
     eli2act |= {a["replaces"]["eli"]: sr for sr, a in acts.items() if a.get("replaces")}
+    eli2act |= {a["replaced_by"]["eli"]: sr for sr, a in acts.items() if a.get("replaced_by")}
     cons_out = {}
     for cid, c in sorted(fetch_consultations(cache, args.refresh).items(), key=lambda kv: kv[1]["start"] or ""):
         hits = sorted({eli2act[e] for e in c["acts"] if e in eli2act})
@@ -1039,13 +1081,15 @@ def main() -> int:
             "Acts are linked through the parliamentary businesses that Fedlex ties to them. Ordinances, which"
             " parliament doesn't vote on, inherit the committees of the laws their preamble cites as their basis.",
             "Acts already published with a later date of entry into force are included and marked with that date;"
-            " one that replaces an act in force under the same SR number takes its place.",
+            " one that replaces an act in force under the same SR number takes its place, unless nothing links it"
+            " to parliament yet. Consultations on an act that another replaced under the same SR number stay with"
+            " that SR number.",
             "A declared interest is a disclosed fact, not evidence of improper influence.",
             "Final votes are shown only for members still in office. Council of States final votes are matched"
             " to bills by order when a business has several bills.",
         ],
         "stats": {"acts": len(acts), "acts_via_basis": inherited,
-                  "acts_upcoming": sum(1 for a in acts.values() if a.get("in_force_from")), "businesses": len(numbers),
+                  "acts_upcoming": sum(1 for a in acts.values() if is_upcoming(a)), "businesses": len(numbers),
                   "persons": len(persons), "persons_on_committees": len(on_committees),
                   "former_members": len(former), "consultations": len(cons_out),
                   "organisations": len(used_orgs)},
