@@ -1036,7 +1036,7 @@ def main() -> int:
             acts.pop(key, None), unlinked.pop(key, None), bases.pop(key, None), catalog.pop(key)
             continue
         restored[sr], catalog[sr] = catalog[sr], catalog.pop(key)
-        unlinked.pop(sr, None)
+        unlinked.pop(sr, None), bases.pop(sr, None)  # the upcoming act's; the kept act's replace them if known
         if key in acts:
             acts[sr] = acts.pop(key) | {"sr": sr}
         if key in unlinked:
