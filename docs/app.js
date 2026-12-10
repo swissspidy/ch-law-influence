@@ -41,7 +41,10 @@
   for (const a of Object.values(A)) {
     for (const b of a.businesses) for (const v of b.votes) (voteActs[v.id] ||= []).push({ sr: a.sr, attributed: v.attributed });
   }
+  const dependents = {};              // law SR -> acts whose preamble leads to it
+  for (const a of Object.values(A)) for (const s of a.based_on || []) (dependents[s] ||= []).push(a.sr);
 
+  const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : undefined);  // ignore inherited keys like "toString"
   const isPaid = (i) => i.compensation === 'paid' || i.compensation === 'amount';
   const overseenBy = (i, n) => O[i.org_id].sector_committees.includes(C[n].lw_id);
   const inSector = (p, n) => p.interests.filter(i => overseenBy(i, n));
@@ -119,7 +122,7 @@
     return index.map(it => [rank(it), it]).filter(([r]) => r >= 0).sort((x, y) => x[0] - y[0]).slice(0, 40).map(([, it]) => it);
   };
   q.addEventListener('input', () => {
-    sug.replaceChildren(...search(q.value).map(it => el('li', { role: 'option' },
+    sug.replaceChildren(...search(q.value).map(it => el('li', {},
       el('a', { href: it.href }, pill(it.kind, 'kind'), ' ', it.label))));
   });
   q.addEventListener('keydown', (e) => {
@@ -162,7 +165,7 @@
         stat(Object.keys(C).length, 'committees'),
         stat(data.stats.organisations, 'organisations', 'with a mandate or badge link')),
       el('h2', { text: 'Committees: how many members hold a paid mandate in the sectors they oversee' }),
-      el('p', { class: 'muted', text: 'Lobbywatch assigns each organisation to a sector, and each sector to the committees that legislate on it. A high share means many of the people who prepare these laws are paid by organisations those laws affect. Disclosed, legal, and worth knowing. Economic committees score high partly because their sector (Wirtschaft) is broad.' }),
+      el('p', { class: 'muted', text: 'Share of each committee\'s members with at least one paid mandate at an organisation that Lobbywatch files under a sector the committee oversees. That is a sector overlap, not a finding that a particular law affects the organisation. Economic committees score high partly because their sector (Wirtschaft) is broad.' }),
       table(['Committee', 'Members', 'Paid in-sector', 'Share', 'Laws handled'], comms.map(c => tr(
         commLink(c.n, true), String(c.members.length), String(c.withPaid.length),
         el('td', {}, el('span', { class: 'bar', style: `--w:${pct(c.share)}` }), ' ', pct(c.share)),
@@ -174,14 +177,15 @@
       el('h2', { text: 'Sectors by number of paid mandates' }),
       table(['Sector', 'Paid mandates', 'All mandates'], sectorRows.map(([s, v]) => tr(
         s, el('td', {}, el('span', { class: 'bar', style: `--w:${pct(v.paid / maxPaid)}` }), ' ', String(v.paid)), String(v.all)))),
-      el('h2', { text: 'Laws parliament amended most often' }),
+      el('h2', { text: 'Laws with the most parliamentary businesses' }),
+      el('p', { class: 'muted', text: 'Businesses that enacted or amended each law, as linked in Fedlex.' }),
       el('ul', { class: 'plain' }, ...amended.map(a => el('li', {}, lawLink(a.sr), ` ${a.title} `, pill(plural(a.businesses.length, 'business', 'businesses'))))),
     );
   }
 
   // ------------------------------------------------------------ law
   function law(sr) {
-    const a = A[sr];
+    const a = own(A, sr);
     if (!a) return notFound(`No act with SR number ${sr} in the data.`);
     document.title = `${actLabel(sr)} — Who oversees this law?`;
     const comms = a.committees.filter(c => C[c.number]);
@@ -213,6 +217,12 @@
         list(a.based_on));
       p.append(`. The committees below are the ones that handled ${a.based_on.length > 1 ? 'those laws' : 'that law'}.`);
       out.push(p);
+    }
+    const deps = (dependents[sr] || []).sort((x, y) => x.localeCompare(y, 'de', { numeric: true }));
+    if (deps.length) {
+      out.push(el('details', {}, el('summary', {}, el('strong', { text: `${plural(deps.length, 'act')} based on this one` }),
+        el('span', { class: 'muted', text: ' (ordinances whose preamble leads here; they share the committees below)' })),
+        el('div', {}, more(deps, 30, (d) => el('li', {}, lawLink(d), ` ${A[d].title}`)))));
     }
     if (a.businesses.length) {
       out.push(el('h2', { text: 'Parliamentary businesses' }),
@@ -265,8 +275,15 @@
   }
 
   // ------------------------------------------------------------ person
+  const actList = (xs, prefix) => {
+    if (!xs.length) return null;
+    const links = xs.map(x => lawLink(x.sr));
+    const join = (ls) => ls.flatMap((l, k) => [k ? ', ' : '', l]);
+    return el('div', { class: 'muted' }, prefix, join(links.slice(0, 6)), links.length > 6
+      ? el('details', { class: 'inline' }, el('summary', { text: `+${links.length - 6} more` }), join(links.slice(6))) : null);
+  };
   function person(pid) {
-    const p = P[pid];
+    const p = own(P, pid);
     if (!p) return notFound('No such member of parliament in the data.');
     document.title = `${p.name} — Who oversees this law?`;
     const comms = personComms[pid] || [];
@@ -276,7 +293,8 @@
     // Final votes this member cast, with the acts each concerns.
     const votes = [];
     for (const [number, b] of Object.entries(B)) for (const v of b.final_votes) {
-      if (v.decisions[pid]) votes.push({ ...v, number, title: b.title, acts: (voteActs[v.id] || []) });
+      // Only votes tied to an act in the data; a business can also hold votes on unrelated bills.
+      if (v.decisions[pid] && voteActs[v.id]) votes.push({ ...v, number, title: b.title, acts: voteActs[v.id] });
     }
     votes.sort((x, y) => (y.date || '').localeCompare(x.date || ''));
     const yes = votes.filter(v => v.decisions[pid] === 'yes').length, no = votes.filter(v => v.decisions[pid] === 'no').length;
@@ -308,7 +326,7 @@
         : el('p', { class: 'muted', text: 'None declared.' }),
       el('h2', { text: 'Final votes' }),
       votes.length ? more(votes, 15, (v) => tr(bizLink(v.number), el('td', {}, v.bill || v.title || '(title not published)',
-        v.acts.length ? el('div', { class: 'muted' }, ...v.acts.slice(0, 6).flatMap((x, k) => [k ? ', ' : '', lawLink(x.sr)]), v.acts.length > 6 ? ` +${v.acts.length - 6}` : '') : null),
+        actList(v.acts.filter(x => x.attributed), ''), actList(v.acts.filter(x => !x.attributed), 'Possibly (one of several bills in this business): ')),
       COUNCIL[v.council], (v.date || '').slice(0, 10), voteCell(v.decisions[pid])),
       (rows) => table(['Business', 'Bill and the acts it concerns', 'Council', 'Date', 'Vote'], rows))
         : el('p', { class: 'muted', text: 'No final vote on a linked act while in office.' }),
@@ -317,16 +335,16 @@
 
   // ------------------------------------------------------------ organisation
   function org(id) {
-    const o = O[id];
+    const o = own(O, id);
     if (!o) return notFound('No such organisation in the data (only those tied to a sitting member are included).');
-    document.title = `${o.name} — Who oversees this law?`;
+    document.title = `${orgName(id)} — Who oversees this law?`;
     const ms = orgMandates[id] || [], bs = orgBadges[id] || [];
     const comms = o.sector_committees.map(k => lw2comm[k]).filter(Boolean);
     const ties = new Set([...ms.map(x => x.pid), ...bs.map(x => x.pid)]);
     const laws = [...new Map(comms.flatMap(n => (commActs[n] || []).filter(x => x.direct)).map(x => [x.sr, x])).values()]
       .sort((x, y) => A[y.sr].businesses.length - A[x.sr].businesses.length);
     view.replaceChildren(
-      el('h2', { class: 'title', text: o.name }),
+      el('h2', { class: 'title', text: orgName(id) }),
       el('p', {}, [o.sector, o.lobby_group].filter(Boolean).join(' › ') || 'No sector assigned', ' · ',
         el('a', { href: `https://daten.lobbywatch.ch/de/organisation/${id}`, text: 'Lobbywatch' }),
         o.uid ? ` · UID ${o.uid}` : null),
@@ -349,14 +367,14 @@
         return el('li', {}, commLink(n, true), tied.length ? [' — tied members on it: ', ...tied.flatMap((pid, k) => [k ? ', ' : '', personLink(pid)])] : el('span', { class: 'muted', text: ' — no tied member on it' }));
       })) : el('p', { class: 'muted', text: 'Lobbywatch assigns no committee to this organisation\'s sector.' }),
       laws.length ? el('div', {}, el('h2', { text: 'Laws those committees pre-consulted' }),
-        el('p', { class: 'muted', text: 'Sorted by how many parliamentary businesses amended them. Ordinances based on these laws are on each law\'s page.' }),
+        el('p', { class: 'muted', text: 'Sorted by number of linked parliamentary businesses. Each law\'s page lists the ordinances based on it.' }),
         more(laws, 20, (x) => el('li', {}, lawLink(x.sr), ` ${A[x.sr].title}`))) : null,
     );
   }
 
   // ------------------------------------------------------------ committee
   function committee(n) {
-    const c = C[n];
+    const c = own(C, n);
     if (!c) return notFound('No such committee in the data.');
     document.title = `${c.abbr} — Who oversees this law?`;
     const s = commStats(n);
@@ -389,8 +407,8 @@
     const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
     const [kind, ...rest] = h.split('/');
     if (!h) home();
-    else if (routes[kind]) routes[kind](rest.join('/'));
-    else if (A[h]) law(h);  // legacy #832.10 links
+    else if (Object.hasOwn(routes, kind)) routes[kind](rest.join('/'));
+    else if (own(A, h)) law(h);  // legacy #832.10 links
     else notFound('Page not found.');
     window.scrollTo(0, 0);
   }

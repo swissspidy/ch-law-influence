@@ -51,6 +51,8 @@
   button.more { font: inherit; margin: 6px 0; padding: 4px 12px; border:1px solid var(--border); border-radius: 6px; background: var(--card); color: inherit; cursor: pointer; }
   td:has(.bar) { white-space: nowrap; }
   .table-wrap { overflow-x: auto; }
+  details.inline { display: inline; border: 0; background: none; margin: 0; }
+  details.inline summary { display: inline; padding: 0; color: var(--primary); }
 </style>
 </head>
 <body>
@@ -62,7 +64,7 @@
       <a href="https://github.com/swissspidy/ch-law-influence">Source on GitHub</a></p>
     <label for="q">Search a law, member of parliament, committee or organisation</label>
     <input id="q" type="search" placeholder="e.g. KVG, 832.10, Krankenversicherung, Helsana, SGK-N, a member's name" autocomplete="off">
-    <ul id="suggest" role="listbox"></ul>
+    <ul id="suggest" aria-label="Search results"></ul>
   </header>
 
   <section id="view" aria-live="polite"><p class="muted">Loading…</p></section>
