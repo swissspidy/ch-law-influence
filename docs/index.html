@@ -3,16 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="text-scale" content="scale">
 <title>Who oversees this law?</title>
 <!-- Start the data download before app.js runs; same URL as app.js requests (keep ?v= in step). -->
 <link rel="preload" href="data/influence.json?v=6" as="fetch" crossorigin="anonymous">
 <style>
-  :root { --background:#f8fafc; --foreground:#0f172a; --card:#fff; --border:#e2e8f0; --muted:#64748b; --primary:#dc2626; --hl:#fef3c7; --hl-fg:#78350f; }
+  :root { color-scheme: light dark; accent-color: var(--primary); --background:#f8fafc; --foreground:#0f172a; --card:#fff; --border:#e2e8f0; --muted:#64748b; --primary:#dc2626; --hl:#fef3c7; --hl-fg:#78350f; --track:#fbe0e0; }
   @media (prefers-color-scheme: dark) {
-    :root { --background:#0b0f17; --foreground:#f1f5f9; --card:#131a26; --border:#243044; --muted:#94a3b8; --primary:#ef4444; --hl:#3b2f0b; --hl-fg:#fde68a; }
+    :root { --background:#0b0f17; --foreground:#f1f5f9; --card:#131a26; --border:#243044; --muted:#94a3b8; --primary:#ef4444; --hl:#3b2f0b; --hl-fg:#fde68a; --track:#3a1c22; }
   }
   * { box-sizing: border-box; }
-  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--background); color:var(--foreground); }
+  body { margin:0; font:.9375rem/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--background); color:var(--foreground); }
   main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 64px; }
   header { border-bottom:1px solid var(--border); padding-bottom:16px; margin-bottom:20px; }
   h1 { font-size: 1.5rem; margin: 0 0 4px; }
@@ -39,6 +41,8 @@
   header h1 a { color: inherit; text-decoration: none; }
   h2.title { font-size: 1.4rem; margin-top: 24px; }
   h3 { font-size: 1rem; margin: 14px 0 6px; }
+  h1, h2, h3, th { text-wrap: balance; }
+  p, li { text-wrap: pretty; }
   mark { background: var(--hl); color: var(--hl-fg); padding: 0 2px; }
   #suggest a { display:block; padding:6px 12px; color: inherit; text-decoration: none; }
   #suggest a:hover, #suggest a:focus-visible { background: var(--background); outline: 2px solid var(--primary); outline-offset:-2px; }
@@ -50,10 +54,15 @@
   .stat small { color: var(--muted); }
   .how { background: var(--card); border:1px solid var(--border); border-radius:8px; padding: 2px 16px; margin-top: 20px; }
   .how ol { padding-left: 20px; }
-  .bar { display:inline-block; height: .7em; width: calc(var(--w) * 1.2); max-width: 120px; background: var(--primary); border-radius: 2px; vertical-align: baseline; opacity: .75; }
+  /* A number with a bar: the track has a fixed length, so the column can size for it; the fill is --w of it. */
+  .meter { display: inline-flex; align-items: center; gap: .5em; }
+  .bar { flex: none; inline-size: 5em; block-size: .7em; border-radius: 2px;
+    background: linear-gradient(to right, var(--primary) var(--w), var(--track) var(--w)); }
+  td.num { font-variant-numeric: tabular-nums; }
   button.more { font: inherit; margin: 6px 0; padding: 4px 12px; border:1px solid var(--border); border-radius: 6px; background: var(--card); color: inherit; cursor: pointer; }
-  td:has(.bar) { white-space: nowrap; }
+  td:has(.meter) { white-space: nowrap; }
   .table-wrap { overflow-x: auto; }
+  .table-wrap:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
   details.inline { display: inline; border: 0; background: none; margin: 0; }
   details.inline summary { display: inline; padding: 0; color: var(--primary); }
 </style>
@@ -81,6 +90,6 @@
       while a law was debated and as they are today; declared mandates and interests are always today's. <span id="gen"></span></p>
   </footer>
 </main>
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>

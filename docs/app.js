@@ -208,6 +208,9 @@
   const DECISION = { yes: 'Yes', no: 'No', abstain: 'Abstained', absent: 'Did not vote', excused: 'Excused', resigned: 'Resigned', president: 'Presiding (no vote)' };
   const tally = (c) => `${c.yes || 0} yes · ${c.no || 0} no · ${c.abstain || 0} abstain`;
   const voteCell = (d) => el('td', { class: d === 'yes' ? 'v-yes' : d === 'no' ? 'v-no' : '', text: DECISION[d] || d });
+  // A number with a small bar beside it. The bar has a fixed-length track, filled in proportion to `fraction` (0–1).
+  const barCell = (fraction, label) => el('td', { class: 'num' }, el('span', { class: 'meter' },
+    el('span', { class: 'bar', style: `--w:${Math.round(100 * Math.min(1, Math.max(0, fraction)))}%`, 'aria-hidden': 'true' }), el('span', { text: label })));
   const table = (heads, rows) => el('div', { class: 'table-wrap' }, el('table', {},
     el('thead', {}, el('tr', {}, ...heads.map(h => el('th', { text: h })))),
     el('tbody', {}, ...rows)));
@@ -311,7 +314,7 @@
       el('p', { class: 'muted', text: 'Share of each committee\'s members with at least one paid mandate at an organisation that Lobbywatch files under a sector the committee oversees. That is a sector overlap, not a finding that a particular law affects the organisation. Economic committees score high partly because their sector (Wirtschaft) is broad.' }),
       table(['Committee', 'Members', 'Paid in-sector', 'Share', 'Laws handled'], comms.map(c => tr(
         commLink(c.n, true), String(c.members.length), String(c.withPaid.length),
-        el('td', {}, el('span', { class: 'bar', style: `--w:${pct(c.share)}` }), ' ', pct(c.share)),
+        barCell(c.share, pct(c.share)),
         String(c.laws)))),
       el('h2', { text: 'Organisations with the most members of parliament' }),
       el('p', { class: 'muted', text: 'Members of parliament with a mandate there, or who gave an access badge to someone with a mandate there.' }),
@@ -322,7 +325,7 @@
       el('p', { class: 'muted', text: 'Two members are connected when they hold a mandate at the same organisation (parties and parliamentary groups aside). The network score is high for members whose contacts are well connected themselves; ties through a large association count less than ties through a small board. 100 = most central.' }),
       table(['Member', 'Party · canton · council', 'Network score', 'Shares an organisation with', 'Of whom other parties', 'Mostly through'], hubs.map(pid => {
         const top = network.drivers(pid)[0];
-        return tr(personLink(pid), who(P[pid]), el('td', {}, el('span', { class: 'bar', style: `--w:${network.score(pid)}%` }), ' ', String(network.score(pid))),
+        return tr(personLink(pid), who(P[pid]), barCell(network.score(pid) / 100, String(network.score(pid))),
           plural(contacts(pid).length, 'member'), P[pid].party ? String(crossParty(pid)) : '–',
           top ? el('td', {}, orgLink(top.oid), ` (${share(top.share)})`) : '');
       })),
@@ -333,7 +336,7 @@
         webUrl(O[o.id].homepage) ? el('a', { href: webUrl(O[o.id].homepage), rel: 'noopener', text: hostOf(O[o.id].homepage) }) : ''))),
       el('h2', { text: 'Sectors by number of paid mandates' }),
       table(['Sector', 'Paid mandates', 'All mandates'], sectorRows.map(([s, v]) => tr(
-        s, el('td', {}, el('span', { class: 'bar', style: `--w:${pct(v.paid / maxPaid)}` }), ' ', String(v.paid)), String(v.all)))),
+        s, barCell(v.paid / maxPaid, String(v.paid)), String(v.all)))),
       el('h2', { text: 'Laws with the most parliamentary businesses' }),
       el('p', { class: 'muted', text: 'Businesses that enacted or amended each law, as linked in Fedlex.' }),
       el('ul', { class: 'plain' }, ...amended.map(a => el('li', {}, lawLink(a.sr), ` ${a.title} `, pill(plural(a.businesses.length, 'business', 'businesses'))))),
@@ -558,7 +561,7 @@
         el('h3', { text: 'Where the score comes from' }),
         el('p', { class: 'muted', text: 'Share of the score each organisation contributes: more for a small organisation and for well-connected fellow members.' }),
         more(drivers, 5, (d) => tr(orgLink(d.oid), plural(orgMembers[d.oid].size - 1, 'other member'),
-          el('td', {}, el('span', { class: 'bar', style: `--w:${Math.round(100 * d.share)}%` }), ' ', share(d.share))),
+          barCell(d.share, share(d.share))),
           (trs) => table(['Organisation', 'Shared with', 'Share of score'], trs)),
         el('h3', { text: 'Closest ties' }),
         more(ties, 10, (c) => tr(personLink(c.pid), who(P[c.pid]), el('td', {}, ...c.oids.flatMap((o, k) => [k ? '; ' : '', orgLink(o)]))),
@@ -677,6 +680,32 @@
     else if (own(A, h)) law(h);  // legacy #832.10 links
     else notFound('Page not found.');
   }
+  // A table wider than the page scrolls sideways inside its box. Such a box becomes a named, focusable region,
+  // so keyboard users can scroll it too; it takes its name from the nearest heading before it. Boxes that
+  // fit are left alone, so they add no tab stops.
+  let headingIds = 0;
+  const heading = (w) => {
+    for (let n = w; n && n !== view; n = n.parentElement)
+      for (let s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.matches('h2, h3')) return s;
+    return null;
+  };
+  const scrollable = new ResizeObserver((entries) => {
+    for (const { target: w } of entries) {
+      if (w.scrollWidth > w.clientWidth) {
+        if (w.getAttribute('role')) continue;
+        const h = heading(w);
+        if (h && !h.id) h.id = `h-${++headingIds}`;
+        w.tabIndex = 0; w.setAttribute('role', 'region');
+        if (h) w.setAttribute('aria-labelledby', h.id); else w.setAttribute('aria-label', 'Table');
+      } else if (w.getAttribute('role')) {
+        w.removeAttribute('tabindex'); w.removeAttribute('role'); w.removeAttribute('aria-labelledby'); w.removeAttribute('aria-label');
+      }
+    }
+  });
+  new MutationObserver((records) => {
+    for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1)
+      for (const w of n.matches('.table-wrap') ? [n] : n.querySelectorAll('.table-wrap')) scrollable.observe(w);
+  }).observe(view, { childList: true, subtree: true });
   $('#gen').textContent = `Generated ${data.generated_at.slice(0, 10)} from the Lobbywatch export of ${data.lobbywatch_export_date || 'unknown date'}.`;
   window.addEventListener('hashchange', route);
   route();
