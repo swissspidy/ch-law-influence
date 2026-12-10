@@ -104,7 +104,7 @@ def test_fetch_active_acts_status_and_dates(tmp_path):
 def test_web_url():
     assert fi.web_url("HTTP://SG.CH") == "http://sg.ch"
     assert fi.web_url(" https://Example.ch/Pfad?x=1 ") == "https://example.ch/Pfad?x=1"
-    assert fi.web_url("javascript:alert(1)") is None
+    assert fi.web_url("javascript:alert(1)") is None and fi.web_url("https://[broken") is None
     assert fi.web_url("www.example.ch") is None and fi.web_url(None) is None
 
 

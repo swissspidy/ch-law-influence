@@ -531,7 +531,10 @@ LW_MAX_AGE_DAYS = 7  # Lobbywatch publishes weekly; never present an older expor
 
 def web_url(url: str | None) -> str | None:
     """An http(s) URL with its scheme and host in lower case (the export has "HTTP://SG.CH"), else None."""
-    u = urllib.parse.urlsplit((url or "").strip())
+    try:
+        u = urllib.parse.urlsplit((url or "").strip())
+    except ValueError:  # e.g. "https://[broken"
+        return None
     if u.scheme.lower() not in ("http", "https") or not u.netloc:
         return None
     return urllib.parse.urlunsplit((u.scheme.lower(), u.netloc.lower(), u.path, u.query, u.fragment))
@@ -595,8 +598,8 @@ def build_people(lw: dict[str, list[dict]]) -> tuple[dict, dict, dict, dict]:
                 # Lobbywatch committee ids of the committees that oversee this sector.
                 "sector_committees": sorted({k for k in (b.get("kommission_id"), b.get("kommission2_id")) if k}),
             }
-            home = web_url(o.get("homepage"))
-            if o.get("rechtsform") in PARLIAMENTARY_GROUPS and home:
+            home = web_url(o.get("homepage")) if o.get("rechtsform") in PARLIAMENTARY_GROUPS else None
+            if home:
                 # A group's homepage is usually that of the interest group running its secretariat.
                 orgs[oid]["homepage"] = home
         return {"org_id": oid}
