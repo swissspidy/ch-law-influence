@@ -178,6 +178,22 @@ def test_download_starts_over_when_the_saved_bytes_do_not_fit(tmp_path, monkeypa
     assert calls == [None, "bytes=4009-", None]
 
 
+def test_download_gives_up_when_a_file_without_an_end_marker_keeps_refusing_its_range(tmp_path, monkeypatch):
+    calls = []
+
+    def urlopen(req, timeout):
+        calls.append(req.get_header("Range"))
+        if req.get_header("Range"):
+            raise ps.urllib.error.HTTPError(req.full_url, 416, "Range Not Satisfiable", {}, None)
+        return _Resp(b"%PDF" + b"x" * 1000, 200, {"Content-Length": "1004", "Last-Modified": LM})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    with pytest.raises(OSError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
+    assert len(calls) < 10
+
+
 def test_download_gives_up_on_a_server_that_ignores_ranges_and_never_gets_further(tmp_path, monkeypatch):
     sizes = iter([1000, 2000, 1000, 2000, 1000, 2000, 1000, 2000, 1000, 2000])
 

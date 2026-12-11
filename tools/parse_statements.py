@@ -101,9 +101,9 @@ def _fetch_into(url: str, tmp: Path, state: dict) -> int:
     try:
         resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=600)
     except urllib.error.HTTPError as e:
-        if e.code == 416:  # the saved bytes do not fit the file any more: start again
-            tmp.write_bytes(b"")
-            state["validator"], state["best"] = None, 0
+        if e.code == 416:  # the saved bytes do not fit the file any more: start again (the
+            tmp.write_bytes(b"")  # largest size so far stays, so this cannot repeat forever)
+            state["validator"] = None
         raise
     with resp:
         if resp.status == 206:
