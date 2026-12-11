@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -74,7 +75,7 @@ def download(url: str, path: Path, deadline: float | None = None) -> None:
         failures = 0
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
-                expected = _fetch_into(url, tmp, state, deadline)
+                expected = _before(deadline, _fetch_into, url, tmp, state, deadline)
                 check_complete(tmp, expected)
                 tmp.replace(path)
                 return
@@ -91,6 +92,30 @@ def download(url: str, path: Path, deadline: float | None = None) -> None:
                 time.sleep(5 * failures)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _before(deadline: float | None, fn, *args):
+    """fn(*args), given up at `deadline`: a request runs in a thread of its own, so a server that
+    sends its headers or body a byte at a time cannot hold the caller past the deadline. The thread
+    is a daemon: one left waiting on a socket ends with its socket timeout or with the process."""
+    if deadline is None:
+        return fn(*args)
+    out: dict = {}
+
+    def run():
+        try:
+            out["value"] = fn(*args)
+        except BaseException as e:  # noqa: BLE001 -- handed to the caller
+            out["error"] = e
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(max(0.0, deadline - time.monotonic()))
+    if worker.is_alive():
+        raise TimeoutError("download deadline passed")
+    if "error" in out:
+        raise out["error"]
+    return out["value"]
 
 
 def _fetch_into(url: str, tmp: Path, state: dict, deadline: float | None = None) -> int:

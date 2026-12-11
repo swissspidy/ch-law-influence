@@ -103,6 +103,8 @@ def clean_title(title: str | None, limit: int = 200) -> str | None:
 
 # Bookmarks that are part of another sender's statement, or no statement: "Kanton GE Annexe", "Kt. ZG Verzicht auf STN"
 NOT_A_SENDER = re.compile(r"(?<![^\W\d_])(?:Annexe?s?|Anh[aä]nge?|Beilagen?)\b|\bVerzicht|\bBegleitmail", re.I)
+# A file name a scanner or a mail program gave, which names no sender: an attachment of the one before
+NO_NAME = re.compile(r"^(?:PastedGraphic|Scan|IMG|DSC|Dokument|Document|Unbenannt|Untitled)[-_ ]?\d*$", re.I)
 # Bookmarks of a bundle's own pages: its contents, cover, list of senders
 OWN_PAGES = re.compile(r"^(?:Inhalt.*|Deckblatt|Titelblatt|Übersicht.*|Auflistung.*|Verzeichnis.*|Liste\b.*"
                        r"|(?:Vernehmlassungs)?[Tt]eilnehmende.*|Teilnehmer.*|Zusammenstellung.*|\d+)$", re.I)
@@ -130,6 +132,9 @@ def same_submission(prev: str, name: str) -> bool:
     lead = re.compile(r"^(\d+)(?=[^\W\d_]{3})")  # not "27a Die Mitte"
     if (a := lead.match(prev)) and (b := lead.match(name)):
         return a.group(1) == b.group(1)
+    numbered = re.compile(r"^\d+[.)]\s*([^,]{3,}),")  # "1. EWZ, 20220518 Stellungnahme", "2. EWZ, … Details"
+    if (a := numbered.match(prev)) and (b := numbered.match(name)):
+        return a.group(1).strip() == b.group(1).strip()
     a, b = DOCUMENT_TAIL.sub("", prev).strip(), DOCUMENT_TAIL.sub("", name).strip()
     return a == b and len(a) >= 3 and (a != prev or b != name)
 
@@ -188,7 +193,7 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
             continue
         name = row["name"]
         if s.get("waiver") or re.search(r"\bVerzicht", row["category"] or "") or name and (
-                NOT_A_SENDER.search(name) or OWN_PAGES.match(name)):
+                NOT_A_SENDER.search(name) or OWN_PAGES.match(name) or NO_NAME.match(name)):
             continue
         if name and rows and (last := rows[-1]) and not last.get("form") and last["name"] and \
                 last["category"] == row["category"] and same_submission(last["name"], name):

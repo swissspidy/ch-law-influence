@@ -261,11 +261,13 @@ def test_summarize_counts_the_documents_of_one_submission_once():
     names = [("RRB-2025-0786-Missiv", "Zürich"), ("RRB-2025-0786 Fragebogen (002)", "Zürich"),
              ("RRB 2025 0454 250826 RRB Missiv Änderung der VRV", "Thurgau"), ("RRB 2025 0454 250826 Fragebogen", "Thurgau"),
              ("113Schreiben DEK an SBFI", None), ("113Antwortformular DEK Kanton TG", None), ("114Stellungnahme TG", None), ("14Seite 12 NZZ", None), ("27a Die Mitte", None), ("27b Grüne", None),
-             ("SSK Brief", None), ("SSK", "Bern")]
+             ("SSK Brief", None), ("SSK", "Bern"),
+             ("1. EWZ, 20220518 Stellungnahme ewz", "Bern"), ("2. EWZ, 20220518 Details", "Bern"),
+             ("PastedGraphic-2", "Bern"), ("Scan0047", "Bern")]
     out = bs.summarize("proj/2025/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 20)
     assert [s["name"] for s in out["senders"]] == [
         "RRB-2025-0786-Missiv", "RRB 2025 0454 250826 RRB Missiv Änderung der VRV", "113Schreiben DEK an SBFI",
-        "114Stellungnahme TG", "14Seite 12 NZZ", "27a Die Mitte", "27b Grüne", "SSK Brief", "SSK"]
+        "114Stellungnahme TG", "14Seite 12 NZZ", "27a Die Mitte", "27b Grüne", "SSK Brief", "SSK", "1. EWZ, 20220518 Stellungnahme ewz"]
 
 
 def test_alphabetical_bundles_are_headings():

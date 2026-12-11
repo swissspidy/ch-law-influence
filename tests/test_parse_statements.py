@@ -1,4 +1,6 @@
 import io
+import threading
+import time
 import sys
 from pathlib import Path
 
@@ -379,6 +381,22 @@ def test_download_stops_a_trickling_transfer_and_bounds_each_wait(tmp_path, monk
     with pytest.raises(TimeoutError):
         ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=1100)
     assert now[0] <= 1120 and waits[0] == 100  # stopped within one read; no wait past the deadline
+    assert not list(tmp_path.iterdir())  # the staging file is gone
+
+
+def test_download_gives_up_on_a_server_that_never_answers(tmp_path, monkeypatch):
+    release = threading.Event()
+
+    def urlopen(req, timeout):  # headers that never finish arriving
+        release.wait(10)
+        raise OSError("closed")
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=start + 0.3)
+    assert time.monotonic() - start < 2
+    release.set()
     assert not list(tmp_path.iterdir())  # the staging file is gone
 
 
