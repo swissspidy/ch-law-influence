@@ -175,24 +175,211 @@ def _sender_level(outline: list[tuple[int, int, str]]) -> int:
     return level
 
 
+# What a bookmark at the sender level can be besides a sender's name. Bundles merge each letter
+# with its own bookmarks and file their senders under category bookmarks at varying depths, so a
+# title is judged by what it says. Underscores count as spaces; numbering ("02_", "1.", "5.1") and
+# a bundle's prefixes ("STN", "PDF", "Alle") are ignored.
+_NUMBERING = r"(?:(?:\d+(?:\.\d+)*|[A-Z]|[IVX]+)(?:[.)][\s-]*|[\s-]+)|\d+(?=[^\W\d_]))?"
+CATEGORY_BOOKMARK = re.compile(
+    rf"^{_NUMBERING}(?:(?:STN|PDF|Alle|Stellungnahmen?)\s+)*"
+    r"(?:Kantone(?: inkl\. Konferenzen)?|Cantons|Cantoni|"
+    r"(?:In der Bundesversammlung vertretenen? |Ständige )?(?:politische )?Parteien|Partis(?: politiques)?|Partiti(?: politici)?|"
+    r"(?:Gesamtschweizerische |Weitere |Übrige |Andere )?(?:Dach|Spitzen|Wirtschafts|Fach)?verbände\b[^/]*|"
+    r"(?:Weitere |Übrige |Andere |Sonstige |Nicht offiziell angeschriebene )?(?:interessierte )?"
+    r"(?:Kreise|Organisationen|Teilnehmende|Vernehmlassungsteilnehmende|Vernehmlassungsteilnehmer|Stellungnahmen)"
+    r"(?: (?:und|\+) Private| [IVX]+)?|"
+    r"Interkantonale Organisationen|Kommissionen(?: und Konferenzen)?|(?:Kantonale )?Konferenzen|"
+    r"Übrige|Andere|Weitere|Private|Privatpersonen|Einzelpersonen|(?:Eidgenössische )?Gerichte|Behörden|"
+    r"Gemeinden|Städte|Wirtschaft|Unternehmen|Firmen|Vereine|Milieux intéressés|Autres(?: milieux)?|Associations|Organisations|"
+    r"Frei eingegangene Stellungnahmen\b.*|Verzichte\b.*)"
+    r"(?:\s*\([^)]*\))?(?:\s+(?:VNL|Vernehmlassung|Publikation|Zusammenstellung)\b.*|\s+-\s+VNL\b.*)?"
+    r"(?:\s*/.*)?(?:\.pdf)?$", re.I)
+RANGE_BOOKMARK = re.compile(r"^[A-ZÄÖÜ]\s*[-–]\s*[A-ZÄÖÜ](?:\.pdf)?$")  # "A-B", "M-Q": senders by name
+# a heading of the letter a sender's bookmark opens: it starts no sender of its own
+HEADING_BOOKMARK = re.compile(
+    rf"^{_NUMBERING}(?:Kapitel:?\s*)?(?:"
+    r"(?:Allgemeine|Grundsätzliche|Generelle|Einleitende|Einzelne|Weitere|Ihre übrigen|Abschliessende|Detaillierte)\s+"
+    r"(?:Bemerkungen|Anmerkungen|Betrachtungen|Erwägungen)|Bemerkungen\b|Anmerkungen\b|Remarques\b|Osservazioni\b|"
+    r"Considerazioni\b|Einleitung|Vorbemerkung|Ausgangslage|Fazit|Gesamtwürdigung|Würdigung|Schlussbemerkung|"
+    r"Schlussfolgerung|Zusammenfassung|Conclusions?\b|Conclusioni|Grundsätzliches|Grundsatz\b|Anträge?\b|Begründung|"
+    r"Art\.?\s*\d|Artikel\s+\d|Zu Art|Abs\.\s*\d|Abschnitt|Section\b|Sezione\b|Erläuternde[rn]? Bericht|"
+    r"Rapport explicatif|Rapporto esplicativo|Datenschutz\b|Das Wichtigste|Handlungsbedarf|Introduction|Généralités|Absender\b)", re.I)
+# front matter of the bundle: a list of the senders, a table of contents, a cover page
+FRONT_BOOKMARK = re.compile(
+    rf"^{_NUMBERING}(?:Inhaltsverzeichnis|Inhalt|Table des matières|Deckblatt|Titelblatt|Auflistung der Stellungnahmen|"
+    r"Liste der\b|Teilnehmerliste|Übersicht|Liste des participants|file:)", re.I)
+# a bookmark that opens a document without naming its sender
+GENERIC_BOOKMARK = re.compile(
+    r"^(?:(?:Page|Seite) 1|-+|\d+|Document|NewDocument|Dokument|Figure|img\d*|.?\.pdf|Stellungnahme(?: von)?:?|"
+    r"Vernehmlassung(?:santwort)?|Consultation|Prise de position|Mesdames,? Messieurs,?|Sehr geehrte.*|Madame(?:,? Monsieur)?,?|"
+    r"Untitled|Unbenannt|(?:An|Von|Cc|Betreff|Gesendet):.*|.*:)$", re.I)
+PAGE_BOOKMARK = re.compile(r"^(?:Page|Seite) \d+$", re.I)  # a page of the document before
+ANNEX_WORD = re.compile(r"(?<![^\W_])(?:Anhang|Annexe?|Beilagen?|Anlage|Allegato|Fragebogen|Questionnaire|"
+                        r"Antwortformular|Antwortenblatt|Formular|Begleitschreiben|Brief)(?![^\W_])", re.I)
+WAIVER = re.compile(r"Verzicht|verzichte|\brenonce|\brinuncia|keine Stellungnahme|keine Bemerkungen", re.I)
+_STOP = {"kanton", "kantons", "canton", "cantone", "kt", "stn", "der", "die", "das", "des", "zur", "zum", "zu", "und",
+         "de", "du", "la", "le", "les", "et", "di", "von", "vernehmlassung", "stellungnahme", "regierungsrat",
+         "regierungsrats", "pdf", "rrb", "consultation", "prise", "position"}
+
+
+def _norm(title: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[\u200b-\u200d\ufeff]", "", title).replace("_", " ")).strip()
+
+
+def bookmark_kind(title: str) -> str:
+    """What a bookmark at the sender level stands for: "sender", "category", "range" (an
+    alphabetical range of senders), "front" (list of senders, contents), "heading" (a heading inside
+    a letter), "page" (a later page of the document before), "generic" (a document whose
+    bookmark names no sender) or "section" (of a form submission: find_senders decides)."""
+    t = _norm(title)
+    if SECTION_BOOKMARK.match(t):
+        return "section"
+    if PAGE_BOOKMARK.match(t) and not re.match(r"^(?:Page|Seite) 1$", t, re.I):
+        return "page"
+    if GENERIC_BOOKMARK.match(t):
+        return "generic"
+    if RANGE_BOOKMARK.match(t):
+        return "range"
+    if CATEGORY_BOOKMARK.match(t):
+        return "category"
+    if FRONT_BOOKMARK.match(t):
+        return "front"
+    if HEADING_BOOKMARK.match(t) or re.search(r"\((?:Art|Artikel|art)\.?\s*\d", t):
+        return "heading"  # also a title that cites an article: "Kantonswechsel (Art. 75a VE-AsylG)"
+    if len(t) >= 200 and " / " not in t:
+        return "generic"  # a paragraph of text (cut off at 250 characters), not a name
+    return "sender"
+
+
+def _key(title: str) -> list[str]:
+    """The distinctive words of a title, to tell whether an enclosure belongs to the sender before."""
+    t = ANNEX_WORD.sub(" ", title)
+    words = re.findall(r"[^\W\d_]+", t.lower())
+    return [w for w in words if w not in _STOP and (len(w) > 1)]
+
+
+def _same_sender(a: list[str], b: list[str]) -> bool:
+    """Whether two titles' distinctive words name the same sender: their first three alike, as far
+    as both have them, the last up to a misspelt ending ("Aarau" / "Aargau")."""
+    n = min(3, len(a), len(b))
+    return n > 0 and a[:n - 1] == b[:n - 1] and a[n - 1][:3] == b[n - 1][:3]
+
+
+def _outline_entries(outline: list[tuple[int, int, str]]) -> tuple[list[dict], dict[int, str]]:
+    """Bookmarks taken for senders, in page order, before their titles are judged, and the category
+    bookmarks by page. The sender level is the first from the top where most bookmarks have no
+    children; a bookmark at that level whose title names a category is one, and its children are
+    the senders; a bookmark whose children read like its siblings (same leading word as many of
+    them) holds senders filed one level too deep."""
+    level = _sender_level(outline)
+    lead = lambda t: (re.findall(r"[^\W\d_]+", t.lower()) or [""])[0]  # noqa: E731
+    sibling_lead = collections.Counter(lead(t) for d, _, t in outline if d == level)
+    at_level = {_norm(t).lower() for d, _, t in outline if d == level}
+    kids: dict[int, list[int]] = collections.defaultdict(list)
+    stack: list[int] = []
+    for i, (depth, _, _) in enumerate(outline):
+        while stack and outline[stack[-1]][0] >= depth:
+            stack.pop()
+        if stack:
+            kids[stack[-1]].append(i)
+        stack.append(i)
+    entries, groups, parents = [], {}, {}
+    promote: dict[int, str | None] = {}  # child index -> its category, for senders one level too deep
+    for i, (depth, page, title) in enumerate(outline):
+        parents[depth] = title
+        for d in [d for d in parents if d > depth]:
+            del parents[d]
+        parent = parents.get(max((d for d in parents if d < depth), default=-1))
+        if depth < level:
+            groups[page] = title
+            continue
+        if i in promote:
+            entries.append({"title": title, "category": promote[i], "page": page, "promoted": True})
+            continue
+        if depth != level:
+            continue
+        direct = [k for k in kids[i] if outline[k][0] == depth + 1]
+        kind = bookmark_kind(title)
+        if direct and kind == "category":
+            groups[page] = title
+            for k in direct:
+                promote[k] = title
+            continue
+        own = _key(title)[:2]
+        alike = [k for k in direct if lead(outline[k][2]) and sibling_lead[lead(outline[k][2])] >= 3
+                 and _key(outline[k][2])[:2] != own and not ANNEX_WORD.search(outline[k][2])
+                 and bookmark_kind(outline[k][2]) == "sender" and _norm(outline[k][2]).lower() not in at_level]
+        if kind == "sender" and len(direct) >= 3 and len(alike) * 2 >= len(direct) and sibling_lead[lead(title)] >= 3:
+            for k in alike:
+                promote[k] = parent
+        entries.append({"title": title, "category": parent, "page": page})
+    entries.sort(key=lambda e: e["page"])
+    return entries, groups
+
+
 def senders_from_outline(outline: list[tuple[int, int, str]], n_pages: int) -> list[dict]:
     """Senders are the bookmarks of the first level, from the top, where most bookmarks have no
     children: the levels above group them into categories, and a sender's own bookmarks below it
     are headings of its letter (which only some letters keep). Each sender is filed under its
-    parent bookmark and runs to the page before the next sender's. Shallower leaves (cover page,
-    table of contents) are skipped."""
-    level = _sender_level(outline)
-    out, parents = [], {}
-    for depth, page, title in outline:
-        parents[depth] = title
-        if depth == level:
-            parent = max((d for d in parents if d < depth), default=None)
-            out.append({"name": title, "category": parents.get(parent), "first_page": page})
-        if depth < level:  # a new category: forget the deeper ones of the last
-            for d in [d for d in parents if d > depth]:
-                del parents[d]
-    out.sort(key=lambda s: s["first_page"])
+    parent bookmark and runs to the page before the next sender's.
+
+    At that level a bookmark is judged by its title (see bookmark_kind): a category ("Kantone",
+    "STN Organisationen", "A-B") holds the senders below it, or, without any, its pages as one
+    unnamed sender; a heading of a letter ("1. Allgemeine Bemerkungen", "Art. 7"), a later page
+    ("Page 2"), or an enclosure of the sender before ("Kanton GE Annexe" after "Kanton GE") starts
+    no sender, and a repeat of the sender before adds to its pages; a bookmark that names no sender
+    ("Page 1", "Stellungnahme von") or recurs throughout the bundle starts an unnamed one. A list
+    of senders or contents before the first sender is skipped. A sender whose bookmark says it
+    waived its statement ("Verzicht") is marked waiver=True."""
+    entries, _ = _outline_entries(outline)
+    seen = collections.Counter(_norm(e["title"]).lower() for e in entries)
+    # where a category's bookmarks are mostly the letters' own (their pages and headings), none of
+    # its bookmarks is taken to name a sender
+    kinds: dict = collections.defaultdict(collections.Counter)
+    for e in entries:
+        kinds[e["category"]][bookmark_kind(e["title"])] += 1
+    trusted = {c: k["sender"] + k["section"] >= k["heading"] + k["page"] for c, k in kinds.items()}
+    # where most of them are categories ("1 Kantone", "2 Parteien"), so are the others ("4 Wirtschaft")
+    total = collections.Counter(bookmark_kind(e["title"]) for e in entries if not e.get("promoted"))
+    all_categories = total["category"] + total["range"] > (sum(total.values()) - total["front"]) / 2
+    out: list[dict] = []
+    for e in entries:
+        title, kind = e["title"], bookmark_kind(e["title"])
+        prev = out[-1] if out else None
+        name, category = title, e["category"]
+        if kind in ("heading", "page", "front") and prev is not None:
+            continue  # part of the letter before
+        if kind == "front":
+            continue  # before the first sender
+        if kind == "sender" and all_categories and not e.get("promoted"):
+            kind = "category"
+        if kind == "section":
+            pass  # find_senders tells a bundle of section bookmarks by their titles
+        elif kind in ("category", "range"):
+            name, category = None, (title if kind == "category" else category)
+        elif kind in ("heading", "page", "generic") or not trusted[e["category"]]:
+            name = None
+        elif prev is not None and prev["_title"] is not None and (
+                _norm(title).lower() == prev["_title"]
+                or ((ANNEX_WORD.search(title) or ANNEX_WORD.search(prev["_title"]))
+                    and _same_sender(_key(title), _key(prev["_title"])))):
+            continue  # another document of the sender before: its enclosure, or a repeat
+        elif seen[_norm(title).lower()] >= 3:
+            name = None  # a heading every letter repeats
+        snd = {"name": name, "category": category, "first_page": e["page"],
+               "_title": _norm(title).lower() if name else None}
+        if name and WAIVER.search(name):
+            snd["waiver"] = True
+            if re.match(r"(?:Alle )?Verzichte\b", name) or not _key(re.sub(r"Verzichte?|auf|STN|\(\d+\)", " ", name)):
+                snd["name"] = None  # "Verzicht (1)", "Alle Verzichte"
+        if prev is not None and prev["first_page"] == snd["first_page"]:
+            prev["name"] = prev["name"] or snd["name"]  # two bookmarks on one page: one sender
+            prev["category"] = prev["category"] or snd["category"]
+            prev["_title"] = prev["_title"] or snd["_title"]
+            continue
+        out.append(snd)
     for i, s in enumerate(out):
+        del s["_title"]
         s["last_page"] = max(s["first_page"], (out[i + 1]["first_page"] - 1) if i + 1 < len(out) else n_pages)
     return out
 
@@ -203,6 +390,15 @@ SECTION_BOOKMARK = re.compile(r"^(?:Zusammenfassung der eingereichten|Kontakt(?:
 # and 2026 wording); the same lines quoted elsewhere, e.g. in a letter, do not start a submission
 CONTACT = re.compile(r"^(?:Kontakt Information der einreichenden Stelle|Kontaktangaben zur Stellungnahme)[ \t]*\n"
                      r"(?:Name \(Firma/Organisation\)|Name der Person oder Organisation) (.+)$", re.M)
+# the federal offices' answer form for letters (Antwortformular): its first page names the sender
+ANSWER_FORM = re.compile(r"^Stellungnahme von[ \t]*\nName / Firma / Organisation / Amt(?: / Kanton)?[ \t]*:[ \t]*"
+                         r"(.*(?:\n(?!(?:Abkürzung|Adresse|Kontaktperson|Telefon|E-Mail|Datum)\b)[^:\n]*){0,3})", re.M)
+
+
+def _sender_name(value: str) -> str | None:
+    """The name a contact page or answer form gives, wrapped lines joined; None where it gives none."""
+    value = re.sub(r"\s+", " ", value).strip()
+    return None if not re.search(r"[^\W\d_]{2}", value) or value.startswith("Abkürzung") else value
 
 
 def find_senders(outline: list[tuple[int, int, str]], pages: list[str]) -> list[dict]:
@@ -213,34 +409,40 @@ def find_senders(outline: list[tuple[int, int, str]], pages: list[str]) -> list[
     have no bookmarks: there a contact page starts a sender of its own, named on that page and
     filed under the bookmark it sits in. A bookmark in a bundle of section bookmarks names no
     sender (it is a heading of some other document), so its pages count as an unnamed sender;
-    elsewhere a sender bookmark is kept whatever its title, so its pages stay its own."""
+    elsewhere a sender bookmark is kept whatever its title, so its pages stay its own. The first
+    page of the federal answer form for letters ("Stellungnahme von / Name / Firma / Organisation /
+    Amt: ...") names its sender too, where no bookmark names one for that page."""
     marks = senders_from_outline(outline, len(pages))
     # a bundle of section bookmarks has one on a form's contact page; a title that merely reads like
     # a section, in a bundle of named senders, does not switch the whole bundle
     contact_pages = {n for n, page in enumerate(pages, 1) if CONTACT.search(page)}
-    structural = any(SECTION_BOOKMARK.match(m["name"]) and m["first_page"] in contact_pages for m in marks)
+    structural = any(m["name"] and SECTION_BOOKMARK.match(m["name"]) and m["first_page"] in contact_pages
+                     for m in marks)
     starts: dict[int, dict] = {}
     for m in marks:
         if not structural:
-            starts[m["first_page"]] = {"name": m["name"], "category": m["category"]}
-        elif not SECTION_BOOKMARK.match(m["name"]):
+            starts[m["first_page"]] = {k: v for k, v in m.items() if k not in ("first_page", "last_page")}
+        elif not (m["name"] and SECTION_BOOKMARK.match(m["name"])):
             starts[m["first_page"]] = {"name": None, "category": None}
-    # the category a contact page falls in: the last category bookmark (above the sender level)
-    # before it, or the bookmarked sender whose pages it splits; none in a bundle of section
-    # bookmarks, whose upper bookmarks are other documents' headings
-    level = _sender_level(outline)
-    groups: dict[int, str] = {}
-    for depth, page, title in ([] if structural else outline):
-        if depth < level:
-            groups[page] = title
+    # the category a contact page falls in: the last category bookmark before it, or the bookmarked
+    # sender whose pages it splits; none in a bundle of section bookmarks, whose upper bookmarks are
+    # other documents' headings
+    groups = {} if structural else _outline_entries(outline)[1]
     group = None
+    named = False  # whether the page lies in a sender that a bookmark names
     for n, page in enumerate(pages, 1):
         if n in groups:
             group = groups[n]
         if n in starts:
             group = starts[n]["category"] or starts[n]["name"] or group
+            named = bool(starts[n]["name"])
         if c := CONTACT.search(page):
-            starts[n] = {"name": c.group(1).strip(), "category": group}
+            starts[n] = {"name": _sender_name(c.group(1)), "category": group}
+        elif (f := ANSWER_FORM.search(page)) and (n in starts or not named):
+            if n in starts:
+                starts[n]["name"] = starts[n]["name"] or _sender_name(f.group(1))
+            else:
+                starts[n] = {"name": _sender_name(f.group(1)), "category": group}
     out = [{**v, "first_page": n} for n, v in sorted(starts.items())]
     for i, snd in enumerate(out):
         snd["last_page"] = out[i + 1]["first_page"] - 1 if i + 1 < len(out) else len(pages)
