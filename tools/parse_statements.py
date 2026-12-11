@@ -103,7 +103,9 @@ def _fetch_into(url: str, tmp: Path, state: dict, deadline: float | None = None)
         headers["Range"] = f"bytes={have}-"
         headers["If-Range"] = state["validator"]
     try:
-        resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=600)
+        # the socket timeout bounds each wait for data: never longer than the time left
+        wait = 600 if deadline is None else max(1.0, min(600.0, deadline - time.monotonic()))
+        resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=wait)
     except urllib.error.HTTPError as e:
         if e.code == 416:  # the saved bytes do not fit the file any more: start again (the
             tmp.write_bytes(b"")  # largest size so far stays, so this cannot repeat forever)
@@ -120,7 +122,9 @@ def _fetch_into(url: str, tmp: Path, state: dict, deadline: float | None = None)
         with tmp.open(mode) as f:
             if mode == "wb":  # only once the old bytes are gone: a resume must name the file it continues
                 state["validator"] = resp.headers.get("ETag") or resp.headers.get("Last-Modified")
-            while chunk := resp.read(1 << 20):  # not copyfileobj: a slow server must not outlast the deadline
+            # read1 returns what has arrived instead of waiting for a full chunk, so a server that
+            # trickles bytes is checked against the deadline between every few bytes
+            while chunk := resp.read1(1 << 16):
                 f.write(chunk)
                 if deadline is not None and time.monotonic() > deadline:
                     raise TimeoutError("download deadline passed")

@@ -360,6 +360,28 @@ def test_download_stops_a_transfer_that_runs_past_its_deadline(tmp_path, monkeyp
         ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=1015)
 
 
+def test_download_stops_a_trickling_transfer_and_bounds_each_wait(tmp_path, monkeypatch):
+    now = [1000.0]
+    waits = []
+
+    class Trickle(_Resp):
+        def read1(self, n=-1):  # a server that sends a few bytes every 20 seconds
+            now[0] += 20
+            return super().read1(min(n, 8))
+
+    def urlopen(req, timeout):
+        waits.append(timeout)
+        return Trickle(b"%PDF-1.4\n" + b"x" * 10000, 200, {"Content-Length": "10009"})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ps.time, "monotonic", lambda: now[0])
+    with pytest.raises(TimeoutError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=1100)
+    assert now[0] <= 1120 and waits[0] == 100  # stopped within one read; no wait past the deadline
+    assert not list(tmp_path.iterdir())  # the staging file is gone
+
+
 def test_download_stops_after_a_bounded_number_of_attempts(tmp_path, monkeypatch):
     sizes = iter(range(100, 100000, 100))  # every attempt gets a little further, none completes
     calls = []
