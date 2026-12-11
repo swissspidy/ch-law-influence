@@ -102,8 +102,13 @@ def pdf_pages(path: Path) -> list[str]:
 
 def pdf_outline(path: Path) -> list[tuple[int, int, str]]:
     """The PDF's bookmarks as (depth, page, title), via pdftohtml (poppler-utils, like pdftotext)."""
-    xml = subprocess.run(["pdftohtml", "-xml", "-i", "-stdout", "-f", "1", "-l", "1", str(path)],
-                         check=True, capture_output=True).stdout.decode("utf-8", "replace")
+    run = subprocess.run(["pdftohtml", "-xml", "-i", "-stdout", "-f", "1", "-l", "1", str(path)],
+                         capture_output=True)
+    if run.returncode:  # e.g. a PDF that forbids copying text: treat it as having no bookmarks
+        print(f"[pdftohtml] no bookmarks read: {run.stderr.decode('utf-8', 'replace').strip()[:200]}",
+              file=sys.stderr)
+        return []
+    xml = run.stdout.decode("utf-8", "replace")
     out, depth = [], 0
     for m in OUTLINE.finditer(xml):
         if m.group(1):
