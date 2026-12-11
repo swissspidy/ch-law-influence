@@ -120,8 +120,8 @@ def sender_base(name: str) -> str:
 
 
 # Bookmarks that head a group or a section rather than name a sender
-HEADING = re.compile(r"""^(?:(?:STN|Stellungnahmen?)\s+)?(?:
-    (?:der\s+)?(?:Kantone?|(?:politische\s+)?Parteien|(?:Dach)?verbände|Organisationen|Weitere\b.*|Übrige\b.*
+HEADING = re.compile(r"""^(?:(?:STN|SN|Stellungnahmen?)\s+)?(?:
+    (?:der\s+)?(?:Kantone?|(?:politische\s+)?Parteien\b.*|(?:Dach)?verbände|Organisationen|Weitere\b.*|Übrige\b.*
      |Interessierte\s+Kreise.*|Gesamtschweizerische\b.*|In\s+der\s+Bundesversammlung\b.*|Privatpersonen|Einzelpersonen)
   | [A-ZÄÖÜ]\s*[-–]\s*[A-ZÄÖÜ]                       # an alphabetical range: "M-Q"
   | \d+(?:\.\d+)*\.?(?:\s.*)?                         # a number, or a numbered heading: "1. Grundsätzliche Bemerkungen"

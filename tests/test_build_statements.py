@@ -249,3 +249,9 @@ def test_build_keeps_summaries_when_many_seem_to_have_left(tmp_path, monkeypatch
         (tmp_path / f"proj_2020_{n}_cons_1.json").write_text("{}")
     bs.build({"proj/2025/1/cons_1": ["a"]}, 3600, read=lambda *a: ([], 1))
     assert len(list(tmp_path.glob("proj_2020_*.json"))) == 10
+
+
+def test_group_bookmarks_are_headings_but_senders_named_sn_are_not():
+    for name in ["SN Kantone", "SN Übrige", "SN politische Parteien, Dachverbände Wirtschaft und Gemeinden"]:
+        assert bs.HEADING.match(name), name
+    assert not bs.HEADING.match("SN Energie AG")
