@@ -274,3 +274,8 @@ def test_alphabetical_bundles_are_headings():
     for name in ["VCS AundB", "VCS CbisF", "M-Q"]:
         assert bs.HEADING.match(name), name
     assert not bs.HEADING.match("VCS Sektion Glarus")
+
+
+def test_sender_base_drops_brackets_around_the_name():
+    assert bs.sender_base("2a (BE)") == "BE"
+    assert bs.sender_base("1a SGV") == "SGV"

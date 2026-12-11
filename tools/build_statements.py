@@ -27,7 +27,7 @@ import fetch_influence as fi  # noqa: E402
 import parse_statements as ps  # noqa: E402
 
 SINCE = "2021-01-01"  # older bundles rarely have bookmarks that name the senders
-VERSION = 3  # bump when the summary layout or the parser changes, to rebuild every summary
+VERSION = 4  # bump when the summary layout or the parser changes, to rebuild every summary
 OUT = fi.ROOT / "docs/data/statements"
 DETAILS = fi.ROOT / "docs/data/influence-details.json"
 
@@ -110,7 +110,7 @@ OWN_PAGES = re.compile(r"^(?:Inhalt.*|Deckblatt|Titelblatt|Übersicht.*|Auflistu
                        r"|(?:Vernehmlassungs)?[Tt]eilnehmende.*|Teilnehmer.*|Zusammenstellung.*|\d+)$", re.I)
 # What tells one sender's documents apart: "Kanton NW Brief" / "Kanton NW FB", "LU 01" / "LU 02 FDK"
 DOCUMENT = re.compile(r"\s+(?:0?\d\b.*|Brief|Begleitbrief|Begleitschreiben|FB|Fragebogen|Formular|Antwortformular"
-                      r"|Stellungnahme|Vernehmlassungsantwort|\(?(?:DE|FR|IT|d|f|i)\)?)$", re.I)
+                      r"|Stellungnahme|Synopse|Vernehmlassungsantwort|\(?(?:DE|FR|IT|d|f|i)\)?)$", re.I)
 
 
 def sender_base(name: str) -> str:
@@ -118,6 +118,8 @@ def sender_base(name: str) -> str:
     base = re.sub(r"^[A-Z]{0,2}\d+[a-z]\s+", "", name)  # "1a SGV", "A4a BPUK"
     while (shorter := DOCUMENT.sub("", base).strip()) and shorter != base:
         base = shorter
+    if m := re.fullmatch(r"\((.+)\)", base):
+        base = m.group(1)  # "2a (BE)" -> "BE", not "(BE)"
     return base or name
 
 
