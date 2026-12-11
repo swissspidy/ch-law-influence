@@ -1,3 +1,4 @@
+import io
 import sys
 from pathlib import Path
 
@@ -63,6 +64,16 @@ def test_senders_from_outline_takes_the_deepest_bookmarks():
     assert ps.senders_from_outline([], 3) == []
 
 
+def test_senders_from_outline_skips_the_headings_some_letters_keep():
+    outline = [(1, 1, "01 Auflistung der Stellungnahmen"), (2, 1, "1. Kantone (21)"),
+               (1, 3, "02 ZH"), (1, 4, "03 BE"), (2, 4, "Page 1"), (1, 5, "04 LU"),
+               (1, 6, "05 VSKT"), (2, 6, "1 Allgemeine Bemerkungen"), (3, 7, "1.1 Geltungsbereich"),
+               (1, 9, "06 ZG"), (1, 10, "07 FR")]
+    assert [(s["name"], s["first_page"], s["last_page"]) for s in ps.senders_from_outline(outline, 11)] == [
+        ("01 Auflistung der Stellungnahmen", 1, 2), ("02 ZH", 3, 3), ("03 BE", 4, 4), ("04 LU", 5, 5),
+        ("05 VSKT", 6, 8), ("06 ZG", 9, 9), ("07 FR", 10, 11)]
+
+
 def test_parse_statement_reads_overall_and_article_answers():
     st = ps.parse_statement(SENDER)
     vvea, verpv = st["acts"]["1"], st["acts"]["2"]
@@ -98,6 +109,49 @@ def test_check_complete_rejects_cut_off_downloads(tmp_path):
     pdf.write_bytes(b"%PDF-1.4\n" + b"2" * 2000)
     with pytest.raises(OSError):
         ps.check_complete(pdf)
+
+
+class _Resp(io.BytesIO):
+    def __init__(self, body, status, headers):
+        super().__init__(body)
+        self.status, self.headers = status, headers
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_download_resumes_a_cut_off_transfer(tmp_path, monkeypatch):
+    whole = b"%PDF-1.4\n" + b"x" * 5000 + b"\n%%EOF\n"
+    ranges = []
+
+    def urlopen(req, timeout):
+        rng = req.get_header("Range")
+        ranges.append(rng)
+        if rng is None:  # the first connection closes early, without an error
+            return _Resp(whole[:3000], 200, {"Content-Length": str(len(whole))})
+        start = int(rng.split("=")[1].rstrip("-"))
+        return _Resp(whole[start:], 206, {"Content-Range": f"bytes {start}-{len(whole) - 1}/{len(whole)}"})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
+    assert (tmp_path / "s.pdf").read_bytes() == whole
+    assert ranges == [None, "bytes=3000-"]
+    assert list(tmp_path.iterdir()) == [tmp_path / "s.pdf"]
+
+
+def test_download_gives_up_when_no_retry_gets_further(tmp_path, monkeypatch):
+    def urlopen(req, timeout):
+        return _Resp(b"%PDF-1.4\n", 200, {"Content-Length": "999"})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    with pytest.raises(OSError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_parse_statement_handles_wrapped_titles_and_page_split_cells():
@@ -175,3 +229,69 @@ Anhang
 Begründung: Zu teuer.
 """])
     assert (st["acts"]["1"]["overall"], st["acts"]["1"]["reason"]) == ("Ablehnung", "Zu teuer.")
+
+
+def test_parse_statement_reads_long_titles_and_titles_starting_with_anhang():
+    st = ps.parse_statement(["""Rückmeldung zu: Gesetz
+Detaillierte Stellungnahme
+Titel
+2.7 Befürworten Sie, dass Halter von im Ausland immatrikulierten
+Fahrzeugen der Abgabekategorien «Personenwagen» und «leichte
+Nutzfahrzeuge» zwischen einer pauschalen Abgabe und einer
+fahrleistungsabhängigen Erhebung wählen können (Ziff. 2.1.4, 2.1.6.8 / Art.
+9 Abs. 2 EFAG)?
+Akzeptanz JA
+Gegenvorschlag --
+Begründung --
+Titel
+Anhang 3 (Art. 37 Abs. 3) Pauschale Steuer anstelle der Ladestromsteuer
+(Übergangsbestimmung)
+Akzeptanz Ablehnung
+Gegenvorschlag --
+Begründung
+Zu wenig Akzeptanz.
+"""])
+    arts = st["acts"]["1"]["articles"]
+    assert [a["stance"] for a in arts] == ["JA", "Ablehnung"]
+    assert arts[0]["title"].endswith("(Ziff. 2.1.4, 2.1.6.8 / Art. 9 Abs. 2 EFAG)?")
+    assert arts[1]["title"] == "Anhang 3 (Art. 37 Abs. 3) Pauschale Steuer anstelle der Ladestromsteuer (Übergangsbestimmung)"
+    assert arts[1]["reason"] == "Zu wenig Akzeptanz." and st["attachments"] == []
+
+
+CONTACT_2024 = """Zusammenfassung der eingereichten Rückmeldung
+Kontakt Information der einreichenden Stelle
+Name (Firma/Organisation) Regierungsrat des Kantons Uri
+Abkürzung --
+"""
+CONTACT_2026 = """Zusammenfassung der eingereichten Stellungnahme
+Kontaktangaben zur Stellungnahme
+Name der Person oder Organisation Swissgrid AG
+Zuständige Stelle --
+"""
+
+
+def test_find_senders_replaces_section_bookmarks_with_contact_pages():
+    outline = [(1, 1, "Page 1"), (2, 2, "Fragen"),
+               (1, 4, "Zusammenfassung der eingereichten Rückmeldung"),
+               (2, 4, "Kontakt Information der einreichenden Stelle"), (2, 5, "Rückmeldung zum 1.Erlass: Gesetz"),
+               (1, 7, "Zusammenfassung der eingereichten Stellungnahme"),
+               (2, 7, "Kontaktangaben zur Stellungnahme"), (2, 8, "Rückmeldung zu: Gesetz")]
+    pages = ["Fragebogen", "Fragen", "", CONTACT_2024, "", "", CONTACT_2026, ""]
+    assert ps.find_senders(outline, pages) == [
+        {"name": None, "category": None, "first_page": 2, "last_page": 3},
+        {"name": "Regierungsrat des Kantons Uri", "category": None, "first_page": 4, "last_page": 6},
+        {"name": "Swissgrid AG", "category": None, "first_page": 7, "last_page": 8},
+    ]
+
+
+def test_find_senders_splits_bookmarks_at_contact_pages():
+    outline = [(0, 1, "1. Kantone"), (1, 1, "LU"), (1, 4, "OW"), (0, 6, "09 Energie"), (1, 6, "Swissgrid")]
+    pages = ["Brief LU", "", CONTACT_2024, CONTACT_2024.replace("Uri", "Obwalden"), "", CONTACT_2026, "Brief"]
+    assert ps.find_senders(outline, pages) == [
+        {"name": "LU", "category": "1. Kantone", "first_page": 1, "last_page": 2},
+        {"name": "Regierungsrat des Kantons Uri", "category": "1. Kantone", "first_page": 3, "last_page": 3},
+        {"name": "Regierungsrat des Kantons Obwalden", "category": "1. Kantone", "first_page": 4, "last_page": 5},
+        {"name": "Swissgrid AG", "category": "09 Energie", "first_page": 6, "last_page": 7},
+    ]
+    assert ps.find_senders([], ["", CONTACT_2026]) == [
+        {"name": "Swissgrid AG", "category": None, "first_page": 2, "last_page": 2}]

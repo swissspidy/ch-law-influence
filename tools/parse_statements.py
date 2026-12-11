@@ -58,26 +58,48 @@ SELECT ?url WHERE {{
 
 
 def download(url: str, path: Path) -> None:
-    """Stream `url` to `path` (statement PDFs reach 150 MB), via a temporary file so a cut-off
-    download is never taken for a complete one."""
-    for attempt in range(4):
-        # a staging file of its own, so concurrent runs never write into the file being checked
-        fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".part")
-        os.close(fd)
-        tmp = Path(name)
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": fi.UA})
-            with urllib.request.urlopen(req, timeout=600) as resp, tmp.open("wb") as f:
-                shutil.copyfileobj(resp, f, 1 << 20)
-                expected = int(resp.headers.get("Content-Length") or 0)
-            check_complete(tmp, expected)
-            tmp.replace(path)
-            return
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            if attempt == 3:
-                raise
-            time.sleep(5 * (attempt + 1))
+    """Stream `url` to `path` (statement PDFs reach 500 MB), via a temporary file so a cut-off
+    download is never taken for a complete one. A connection that drops part way is resumed
+    with a range request rather than started over: the largest files rarely arrive in one go."""
+    # a staging file of its own, so concurrent runs never write into the file being checked
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".part")
+    os.close(fd)
+    tmp = Path(name)
+    try:
+        expected, failures = 0, 0
+        while True:
+            have = tmp.stat().st_size
+            try:
+                expected = _fetch_into(url, tmp, have) or expected
+                check_complete(tmp, expected)
+                tmp.replace(path)
+                return
+            except Exception:
+                # a retry that got further is progress, not another failure
+                failures = 0 if tmp.stat().st_size > have else failures + 1
+                if failures == 4:
+                    raise
+                time.sleep(5 * failures)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _fetch_into(url: str, tmp: Path, have: int) -> int:
+    """Append the rest of `url` after the `have` bytes `tmp` holds; return the full size."""
+    headers = {"User-Agent": fi.UA}
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=600) as resp:
+        if resp.status == 206:
+            m = re.match(r"bytes (\d+)-\d+/(\d+)", resp.headers.get("Content-Range", ""))
+            if not m or int(m.group(1)) != have:
+                raise OSError("unexpected range in the response")
+            mode, total = "ab", int(m.group(2))
+        else:  # the whole file again: the server ignored the range
+            mode, total = "wb", int(resp.headers.get("Content-Length") or 0)
+        with tmp.open(mode) as f:
+            shutil.copyfileobj(resp, f, 1 << 20)
+    return total
 
 
 def check_complete(path: Path, expected: int = 0) -> None:
@@ -121,19 +143,67 @@ def pdf_outline(path: Path) -> list[tuple[int, int, str]]:
 
 
 def senders_from_outline(outline: list[tuple[int, int, str]], n_pages: int) -> list[dict]:
-    """Senders are the deepest bookmarks, each under its category; a sender's statement runs to the
-    page before the next sender's. Shallower leaves (cover page, table of contents) are skipped."""
-    deepest = max((d for d, _, _ in outline), default=0)
+    """Senders are the bookmarks of the first level, from the top, where most bookmarks have no
+    children: the levels above group them into categories, and a sender's own bookmarks below it
+    are headings of its letter (which only some letters keep). Each sender is filed under its
+    parent bookmark and runs to the page before the next sender's. Shallower leaves (cover page,
+    table of contents) are skipped."""
+    count, parents_of_kids = collections.Counter(), collections.Counter()
+    for i, (depth, _, _) in enumerate(outline):
+        count[depth] += 1
+        parents_of_kids[depth] += i + 1 < len(outline) and outline[i + 1][0] > depth
+    level = min(count, default=0)
+    while level < max(count, default=0) and parents_of_kids[level] >= count[level] / 2:
+        level = min(d for d in count if d > level)
     out, parents = [], {}
-    for i, (depth, page, title) in enumerate(outline):
+    for depth, page, title in outline:
         parents[depth] = title
-        has_children = i + 1 < len(outline) and outline[i + 1][0] > depth
-        if depth == deepest and not has_children:
-            out.append({"name": title, "category": parents.get(depth - 1), "first_page": page})
+        if depth == level:
+            parent = max((d for d in parents if d < depth), default=None)
+            out.append({"name": title, "category": parents.get(parent), "first_page": page})
+        if depth < level:  # a new category: forget the deeper ones of the last
+            for d in [d for d in parents if d > depth]:
+                del parents[d]
     out.sort(key=lambda s: s["first_page"])
     for i, s in enumerate(out):
         s["last_page"] = max(s["first_page"], (out[i + 1]["first_page"] - 1) if i + 1 < len(out) else n_pages)
     return out
+
+
+# Bookmarks some form bundles carry for the sections of each submission rather than its sender
+SECTION_BOOKMARK = re.compile(r"^(?:Zusammenfassung der eingereichten|Kontakt(?: Information|angaben)|Rückmeldung zu)")
+# the sender on the first page of an online-form submission (2024 and 2026 wording)
+CONTACT = re.compile(r"^\|?\s*(?:Name \(Firma/Organisation\)|Name der Person oder Organisation) (.+)$", re.M)
+
+
+def find_senders(outline: list[tuple[int, int, str]], pages: list[str]) -> list[dict]:
+    """Senders from the bookmarks and from the contact page that opens each online-form submission.
+
+    Bookmarks name the senders in most bundles. Some bundles bookmark only categories, mix form
+    submissions into a sender's or category's pages, bookmark the sections of each submission, or
+    have no bookmarks: there a contact page starts a sender of its own, named on that page and
+    filed under the bookmark it sits in. A bookmark in a bundle of section bookmarks names no
+    sender (it is a heading of some other document), so its pages count as an unnamed sender."""
+    marks = senders_from_outline(outline, len(pages))
+    structural = any(SECTION_BOOKMARK.match(m["name"]) for m in marks)
+    starts: dict[int, dict] = {}
+    for m in marks:
+        if not SECTION_BOOKMARK.match(m["name"]):
+            starts[m["first_page"]] = ({"name": None, "category": None} if structural
+                                       else {"name": m["name"], "category": m["category"]})
+    group = None
+    for n, page in enumerate(pages, 1):
+        if n in starts:
+            group = starts[n]["category"] or starts[n]["name"]
+        if c := CONTACT.search(page):
+            starts[n] = {"name": c.group(1).strip(), "category": group}
+    out = [{**v, "first_page": n} for n, v in sorted(starts.items())]
+    for i, snd in enumerate(out):
+        snd["last_page"] = out[i + 1]["first_page"] - 1 if i + 1 < len(out) else len(pages)
+    return out
+
+
+TITLE_LINES = 10  # how far below "Titel" its "Akzeptanz" may be
 
 
 def _value(v: str | None) -> str | None:
@@ -187,8 +257,10 @@ def parse_statement(pages: list[str]) -> dict:
             continue
         m = FIELD.match(line)
         label = LABEL_ALIAS.get(m.group(1), m.group(1)) if m else None
-        if label == "Titel" and not _akzeptanz_follows(lines[i:i + 4]):
+        if label == "Titel" and not _akzeptanz_follows(lines[i:i + TITLE_LINES]):
             label = None
+        if field == "title" and label != "Akzeptanz":
+            label = None  # a title such as "Anhang 3 (Art. 37 Abs. 3) ..." runs on to Akzeptanz
         if act is not None and label == "Anhang:":
             field = "attachment"  # keeps target: a label can still follow
             attachments.append(m.group(2) or "")
@@ -233,11 +305,13 @@ def parse_statement(pages: list[str]) -> dict:
 
 
 def _akzeptanz_follows(lines: list[str]) -> bool:
-    """Whether Akzeptanz is the next label: a wrapped article title can push it a few lines down."""
+    """Whether Akzeptanz is the next label: a wrapped article title (questions can take five lines)
+    pushes it down. A title line may start like the attachment label ("Anhang 3 ...")."""
     for ln in lines:
         if ln.startswith("Akzeptanz "):
             return True
-        if FIELD.match(ln) or ACT.match(ln) or SECTION.match(ln):
+        m = FIELD.match(ln)
+        if (m and not m.group(1).startswith("Anhang")) or ACT.match(ln) or SECTION.match(ln):
             return False
     return False
 
@@ -270,7 +344,7 @@ def parse(cid: str, refresh: bool = False) -> dict:
             snapshot.unlink()
             snapshot.parent.rmdir()
         n_pages += len(pages)
-        for s in senders_from_outline(outline, len(pages)):
+        for s in find_senders(outline, pages):
             s.update(parse_statement(pages[s["first_page"] - 1:s["last_page"]]), source=url)
             senders.append(s)
     out = {"consultation": cid, "sources": urls, "pages": n_pages, "senders": senders}
@@ -296,7 +370,7 @@ def search(data: dict, term: str) -> list[tuple[str, str, str]]:
                     (f"act {n}, {art['title']}", f"{art['counter_proposal'] or ''} {art['reason'] or ''}")
                     for art in a["articles"]]:
                 if text and (m := rx.search(text)):
-                    hits.append((s["name"], where, text[max(0, m.start() - 80):m.end() + 80]))
+                    hits.append((s["name"] or "(unnamed)", where, text[max(0, m.start() - 80):m.end() + 80]))
     return hits
 
 
