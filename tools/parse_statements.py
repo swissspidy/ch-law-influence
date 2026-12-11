@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -65,18 +66,22 @@ def download(url: str, path: Path) -> None:
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".part")
     os.close(fd)
     tmp = Path(name)
+    state = {"validator": None, "best": 0}
     try:
-        expected, failures = 0, 0
+        failures = 0
         while True:
-            have = tmp.stat().st_size
             try:
-                expected = _fetch_into(url, tmp, have) or expected
+                expected = _fetch_into(url, tmp, state)
                 check_complete(tmp, expected)
                 tmp.replace(path)
                 return
             except Exception:
-                # a retry that got further is progress, not another failure
-                failures = 0 if tmp.stat().st_size > have else failures + 1
+                # an attempt that got further than any before is progress, not another failure
+                size = tmp.stat().st_size
+                if size > state["best"]:
+                    state["best"], failures = size, 0
+                else:
+                    failures += 1
                 if failures == 4:
                     raise
                 time.sleep(5 * failures)
@@ -84,19 +89,31 @@ def download(url: str, path: Path) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def _fetch_into(url: str, tmp: Path, have: int) -> int:
-    """Append the rest of `url` after the `have` bytes `tmp` holds; return the full size."""
+def _fetch_into(url: str, tmp: Path, state: dict) -> int:
+    """Append the rest of `url` to the bytes `tmp` holds, or fetch it whole; return its full size
+    (0 if the server does not say). A resume names the file it continues (If-Range), so a file
+    replaced meanwhile comes whole instead of being spliced onto the old one's start."""
+    have = tmp.stat().st_size
     headers = {"User-Agent": fi.UA}
-    if have:
+    if have and state["validator"]:
         headers["Range"] = f"bytes={have}-"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=600) as resp:
+        headers["If-Range"] = state["validator"]
+    try:
+        resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=600)
+    except urllib.error.HTTPError as e:
+        if e.code == 416:  # the saved bytes do not fit the file any more: start again
+            tmp.write_bytes(b"")
+            state["validator"], state["best"] = None, 0
+        raise
+    with resp:
         if resp.status == 206:
             m = re.match(r"bytes (\d+)-\d+/(\d+)", resp.headers.get("Content-Range", ""))
             if not m or int(m.group(1)) != have:
                 raise OSError("unexpected range in the response")
             mode, total = "ab", int(m.group(2))
-        else:  # the whole file again: the server ignored the range
+        else:  # the whole file: the first request, a server that ignores ranges, or a changed file
             mode, total = "wb", int(resp.headers.get("Content-Length") or 0)
+            state["validator"] = resp.headers.get("ETag") or resp.headers.get("Last-Modified")
         with tmp.open(mode) as f:
             shutil.copyfileobj(resp, f, 1 << 20)
     return total
@@ -142,12 +159,8 @@ def pdf_outline(path: Path) -> list[tuple[int, int, str]]:
     return out
 
 
-def senders_from_outline(outline: list[tuple[int, int, str]], n_pages: int) -> list[dict]:
-    """Senders are the bookmarks of the first level, from the top, where most bookmarks have no
-    children: the levels above group them into categories, and a sender's own bookmarks below it
-    are headings of its letter (which only some letters keep). Each sender is filed under its
-    parent bookmark and runs to the page before the next sender's. Shallower leaves (cover page,
-    table of contents) are skipped."""
+def _sender_level(outline: list[tuple[int, int, str]]) -> int:
+    """The first bookmark depth, from the top, where most bookmarks have no children."""
     count, parents_of_kids = collections.Counter(), collections.Counter()
     for i, (depth, _, _) in enumerate(outline):
         count[depth] += 1
@@ -155,6 +168,16 @@ def senders_from_outline(outline: list[tuple[int, int, str]], n_pages: int) -> l
     level = min(count, default=0)
     while level < max(count, default=0) and parents_of_kids[level] >= count[level] / 2:
         level = min(d for d in count if d > level)
+    return level
+
+
+def senders_from_outline(outline: list[tuple[int, int, str]], n_pages: int) -> list[dict]:
+    """Senders are the bookmarks of the first level, from the top, where most bookmarks have no
+    children: the levels above group them into categories, and a sender's own bookmarks below it
+    are headings of its letter (which only some letters keep). Each sender is filed under its
+    parent bookmark and runs to the page before the next sender's. Shallower leaves (cover page,
+    table of contents) are skipped."""
+    level = _sender_level(outline)
     out, parents = [], {}
     for depth, page, title in outline:
         parents[depth] = title
@@ -172,8 +195,10 @@ def senders_from_outline(outline: list[tuple[int, int, str]], n_pages: int) -> l
 
 # Bookmarks some form bundles carry for the sections of each submission rather than its sender
 SECTION_BOOKMARK = re.compile(r"^(?:Zusammenfassung der eingereichten|Kontakt(?: Information|angaben)|Rückmeldung zu)")
-# the sender on the first page of an online-form submission (2024 and 2026 wording)
-CONTACT = re.compile(r"^\|?\s*(?:Name \(Firma/Organisation\)|Name der Person oder Organisation) (.+)$", re.M)
+# the sender on the first page of an online-form submission, right under the contact heading (2024
+# and 2026 wording); the same lines quoted elsewhere, e.g. in a letter, do not start a submission
+CONTACT = re.compile(r"^(?:Kontakt Information der einreichenden Stelle|Kontaktangaben zur Stellungnahme)[ \t]*\n"
+                     r"(?:Name \(Firma/Organisation\)|Name der Person oder Organisation) (.+)$", re.M)
 
 
 def find_senders(outline: list[tuple[int, int, str]], pages: list[str]) -> list[dict]:
@@ -191,10 +216,20 @@ def find_senders(outline: list[tuple[int, int, str]], pages: list[str]) -> list[
         if not SECTION_BOOKMARK.match(m["name"]):
             starts[m["first_page"]] = ({"name": None, "category": None} if structural
                                        else {"name": m["name"], "category": m["category"]})
+    # the category a contact page falls in: the last category bookmark (above the sender level)
+    # before it, or the bookmarked sender whose pages it splits; none in a bundle of section
+    # bookmarks, whose upper bookmarks are other documents' headings
+    level = _sender_level(outline)
+    groups: dict[int, str] = {}
+    for depth, page, title in ([] if structural else outline):
+        if depth < level:
+            groups[page] = title
     group = None
     for n, page in enumerate(pages, 1):
+        if n in groups:
+            group = groups[n]
         if n in starts:
-            group = starts[n]["category"] or starts[n]["name"]
+            group = starts[n]["category"] or starts[n]["name"] or group
         if c := CONTACT.search(page):
             starts[n] = {"name": c.group(1).strip(), "category": group}
     out = [{**v, "first_page": n} for n, v in sorted(starts.items())]

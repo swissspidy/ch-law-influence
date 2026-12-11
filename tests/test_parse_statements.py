@@ -123,6 +123,9 @@ class _Resp(io.BytesIO):
         return False
 
 
+LM = "Thu, 13 Aug 2026 07:18:09 GMT"
+
+
 def test_download_resumes_a_cut_off_transfer(tmp_path, monkeypatch):
     whole = b"%PDF-1.4\n" + b"x" * 5000 + b"\n%%EOF\n"
     ranges = []
@@ -130,8 +133,9 @@ def test_download_resumes_a_cut_off_transfer(tmp_path, monkeypatch):
     def urlopen(req, timeout):
         rng = req.get_header("Range")
         ranges.append(rng)
+        assert rng is None or req.get_header("If-range") == LM  # resumes only the same file
         if rng is None:  # the first connection closes early, without an error
-            return _Resp(whole[:3000], 200, {"Content-Length": str(len(whole))})
+            return _Resp(whole[:3000], 200, {"Content-Length": str(len(whole)), "Last-Modified": LM})
         start = int(rng.split("=")[1].rstrip("-"))
         return _Resp(whole[start:], 206, {"Content-Range": f"bytes {start}-{len(whole) - 1}/{len(whole)}"})
 
@@ -152,6 +156,38 @@ def test_download_gives_up_when_no_retry_gets_further(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_download_starts_over_when_the_saved_bytes_do_not_fit(tmp_path, monkeypatch):
+    whole = b"%PDF-1.4\n" + b"y" * 3000 + b"\n%%EOF\n"
+    calls = []
+
+    def urlopen(req, timeout):
+        rng = req.get_header("Range")
+        calls.append(rng)
+        if len(calls) == 1:
+            return _Resp(b"%PDF-1.4\n" + b"x" * 4000, 200, {"Content-Length": "9000", "Last-Modified": LM})
+        if rng:  # the file shrank meanwhile: the saved offset is past its end
+            raise ps.urllib.error.HTTPError(req.full_url, 416, "Range Not Satisfiable", {}, None)
+        return _Resp(whole, 200, {})  # whole again, this time without a length
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
+    assert (tmp_path / "s.pdf").read_bytes() == whole
+    assert calls == [None, "bytes=4009-", None]
+
+
+def test_download_gives_up_on_a_server_that_ignores_ranges_and_never_gets_further(tmp_path, monkeypatch):
+    sizes = iter([1000, 2000, 1000, 2000, 1000, 2000, 1000, 2000, 1000, 2000])
+
+    def urlopen(req, timeout):
+        return _Resp(b"%PDF" + b"x" * next(sizes), 200, {"Content-Length": "10000", "Last-Modified": LM})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    with pytest.raises(OSError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
 
 
 def test_parse_statement_handles_wrapped_titles_and_page_split_cells():
@@ -293,5 +329,12 @@ def test_find_senders_splits_bookmarks_at_contact_pages():
         {"name": "Regierungsrat des Kantons Obwalden", "category": "1. Kantone", "first_page": 4, "last_page": 5},
         {"name": "Swissgrid AG", "category": "09 Energie", "first_page": 6, "last_page": 7},
     ]
+    # a category bookmark without sender bookmarks below it still names the category
+    outline = [(0, 1, "1. Kantone"), (1, 1, "LU"), (1, 4, "OW"), (0, 6, "09 Energie")]
+    assert ps.find_senders(outline, pages)[-1] == {
+        "name": "Swissgrid AG", "category": "09 Energie", "first_page": 6, "last_page": 7}
+    # the contact lines quoted inside a letter start no submission
+    quoted = "Brief\nB. " + CONTACT_2026.split("\n", 1)[1]
+    assert [s["name"] for s in ps.find_senders([(0, 1, "1. Kantone"), (1, 1, "LU")], ["Brief", quoted])] == ["LU"]
     assert ps.find_senders([], ["", CONTACT_2026]) == [
         {"name": "Swissgrid AG", "category": None, "first_page": 2, "last_page": 2}]
