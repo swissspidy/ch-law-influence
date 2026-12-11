@@ -67,6 +67,13 @@ python3 tools/parse_statements.py proj/2025/57/cons_1 --act 2 --search Carbotech
 
 `--act` limits the summary to one act; `--search` looks through every act and labels each hit with its act.
 
+`tools/build_statements.py` puts this on the site: for each consultation on it that opened since 2021, it writes a small summary to `docs/data/statements/<id>.json` (who sent a statement, by category, and for the online form the stances per act and article; no statement text). Together they take about 2 MB. A law page loads one only when its consultation is opened. The PDFs are downloaded one at a time and deleted after parsing, and each summary keeps the URLs it was built from, so a consultation is read again only when they change. The *Statements* workflow runs it weekly, the day after the data refresh, within a time budget; what doesn't fit waits for the next run.
+
+```bash
+python3 tools/build_statements.py --budget-minutes 60          # missing or changed summaries
+python3 tools/build_statements.py --only proj/2025/57/cons_1   # one consultation
+```
+
 Apart from that script, only the Python standard library is needed (pytest for the tests). A workflow regenerates the data every week, after Lobbywatch publishes its export, and commits it when something changed.
 
 ## Caveats

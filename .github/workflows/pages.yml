@@ -8,7 +8,7 @@ on:
       - ".github/workflows/pages.yml"
   # The weekly refresh commits with GITHUB_TOKEN, which doesn't trigger push workflows.
   workflow_run:
-    workflows: ["Refresh data"]
+    workflows: ["Refresh data", "Statements"]
     types: [completed]
   workflow_dispatch:
 
