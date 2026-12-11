@@ -57,7 +57,17 @@ python3 -m pytest -q tests                  # offline tests
 
 The data comes in two files. `influence.json` is what every page needs; `influence-details.json` holds the final votes (`final_votes`, keyed by business number) and `consultations`, which only law and member pages show, and the site loads it after the first page is drawn. Together they hold `acts`, `businesses`, `committees`, `persons` (every sitting member), `former_members` (members at the time of a debate who have since left parliament, keyed by parliament person number), `consultations` and `organisations` tables that refer to each other by key, so that each record appears once. Each organisation carries Lobbywatch's `legal_form`; parliamentary groups also carry a `homepage`. `businesses` lists only the final votes that some act refers to, and under `preconsultations` the members (parliament person numbers) of each committee while it handled the business.
 
-Only the Python standard library is needed (pytest for the tests). A workflow regenerates the data every week, after Lobbywatch publishes its export, and commits it when something changed.
+### Experimental: reading the statements of a consultation
+
+`tools/parse_statements.py` is a proof of concept that is not wired into the site yet. It turns the statements PDF of a consultation run through the federal online tool (one form per sender: overall stance per act, then stance, counter-proposal and reason per article) into records, and can search them. Senders and their categories come from the PDF's bookmarks; the forms are read from the text in content order (`pdftotext -raw`), which keeps each label before its value even where the layout centres the label or a page break splits the value. It needs `pdftotext` and `pdftohtml` (poppler-utils). Statements sent by email are in the PDF only as page images, so for those it records just the attachment's name, and per sender the number of pages without text (which can include blank pages).
+
+```bash
+python3 tools/parse_statements.py proj/2025/57/cons_1 --act 2 --search Carbotech
+```
+
+`--act` limits the summary to one act; `--search` looks through every act and labels each hit with its act.
+
+Apart from that script, only the Python standard library is needed (pytest for the tests). A workflow regenerates the data every week, after Lobbywatch publishes its export, and commits it when something changed.
 
 ## Caveats
 
