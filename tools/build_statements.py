@@ -73,7 +73,7 @@ def clean_category(cat: str | None) -> str | None:
     "1. Stellungnahmen Kantone / Cantons / Cantoni" -> "Kantone"."""
     if not cat:
         return None
-    s = re.sub(r"^\s*\d+[.)]?\s+", "", cat.strip())
+    s = re.sub(r"^\s*\d+[.)]?\s+", "", cat.replace("_", " ").strip())
     s = re.sub(r"\s*\(\d+\)$", "", s)
     s = re.sub(r"^Stellungnahmen\s+(?=\S)", "", s)
     parts = s.split(" / ")

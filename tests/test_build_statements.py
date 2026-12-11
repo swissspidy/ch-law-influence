@@ -29,6 +29,7 @@ def test_clean_name(raw, name):
      "Gesamtschweizerische Dachverbände der Wirtschaft"),
     ("03 Gesamtschweizerische Dachverbände der Wirtschaft", "Gesamtschweizerische Dachverbände der Wirtschaft"),
     ("Bund / Kantone", "Bund / Kantone"),
+    ("12_Weitere Vernehmlassungsteilnehmende_Privatpersonen", "Weitere Vernehmlassungsteilnehmende Privatpersonen"),
     (None, None),
 ])
 def test_clean_category(raw, cat):
