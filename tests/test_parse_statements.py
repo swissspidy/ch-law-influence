@@ -122,3 +122,46 @@ Begründung --
     assert (act["overall"], act["reason"]) == ("Zustimmung", "Der Ansatz ist fair,\naber ein Präzedenzfall.")
     assert [(a["title"], a["stance"]) for a in act["articles"]] == [
         ("Art. 4 Subsidiäre Rücknahmepflicht bei Getränkekartons und Einwegverpackungen au s Kunststoff", "Ablehnung")]
+
+
+def test_parse_statement_reads_the_single_act_form():
+    pages = ["""Chancellerie d'Etat du Canton de Vaud
+Rückmeldung zu: Totalrevision der Verordnung des EDI über den Risikoausgleich in der
+Krankenversicherung (VORA-EDI)
+Generelle Stellungnahme
+Rückmeldung zur Gesamtvorlage Zustimmung
+Begründung:
+Le Conseil d'Etat soutient les modifications.
+Detaillierte Stellungnahme
+Titel
+Art. 3 Mindestanzahl Arzneimittelpackungen und standardisierte
+Tagesdosen von Arzneimitteln
+Akzeptanz Enthaltung
+Gegenvorschlag --
+Begründung --
+Anhang: Lt CE VD - DFI
+"""]
+    st = ps.parse_statement(pages)
+    act = st["acts"]["1"]
+    assert act["title"].endswith("Krankenversicherung (VORA-EDI)")
+    assert (act["overall"], act["reason"]) == ("Zustimmung", "Le Conseil d'Etat soutient les modifications.")
+    assert [(a["title"], a["stance"]) for a in act["articles"]] == [
+        ("Art. 3 Mindestanzahl Arzneimittelpackungen und standardisierte Tagesdosen von Arzneimitteln", "Enthaltung")]
+    assert st["attachments"] == ["Lt CE VD - DFI"]
+
+
+def test_parse_statement_reads_the_2024_labels():
+    st = ps.parse_statement(["""Eingereicht am 02.12.24, 14:42
+Erlass Nr. Detaillierte Stellungnahme
+1
+Titel
+Art. 19 Bürgschaften, Abs. 2
+Akzeptanz Ablehnung
+Anpassungen / Gegenvorschlag Ersatz durch neuen Vorschlag in Abs. 1.
+Begründung Siehe generelle Bemerkungen.
+Anhang
+"""])
+    assert st["acts"]["1"]["articles"] == [
+        {"title": "Art. 19 Bürgschaften, Abs. 2", "stance": "Ablehnung",
+         "counter_proposal": "Ersatz durch neuen Vorschlag in Abs. 1.", "reason": "Siehe generelle Bemerkungen."}]
+    assert st["attachments"] == [] and st["image_pages"] == 0

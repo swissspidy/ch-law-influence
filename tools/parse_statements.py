@@ -34,10 +34,11 @@ import fetch_influence as fi  # noqa: E402
 CACHE = fi.ROOT / "data" / "influence" / "statements"
 DL = "https://fedlex.data.admin.ch/eli/dl/"
 
-FOOTER = re.compile(r"^\s*(\d+ / \d+|Erstellungsdatum \d\d\.\d\d\.\d{4}, \d\d:\d\d)\s*$")
-ACT = re.compile(r"^Rückmeldung zum (\d+)\.Erlass:\s*(.*)$")
-SECTION = re.compile(r"^Erlass Nr\.\s*(\d*)\s*(Generelle|Detaillierte) Stellungnahme$")
-FIELD = re.compile(r"^(Rückmeldung zur Gesamtvorlage|Begründung:|Begründung|Titel|Akzeptanz|Gegenvorschlag|Anhang:)(?: (.*))?$")
+FOOTER = re.compile(r"^\s*(\d+ / \d+|(?:Erstellungsdatum|Eingereicht am) \d\d\.\d\d\.\d{2,4}, \d\d:\d\d)\s*$")
+ACT = re.compile(r"^Rückmeldung (?:zum (\d+)\.Erlass|zu):\s*(.*)$")  # "zu:" when there is one act
+SECTION = re.compile(r"^(?:Erlass Nr\.\s*(\d*)\s*)?(Generelle|Detaillierte) Stellungnahme$")
+FIELD = re.compile(r"^(Rückmeldung zur Gesamtvorlage|Begründung:|Begründung|Titel|Akzeptanz|(?:Anpassungen / )?Gegenvorschlag|Anhang:?)(?: (.*))?$")
+LABEL_ALIAS = {"Anpassungen / Gegenvorschlag": "Gegenvorschlag", "Anhang": "Anhang:"}  # 2024 tool
 OUTLINE = re.compile(r'<(outline)>|</(outline)>|<item page="(\d+)">(.*?)</item>', re.S)
 
 
@@ -153,7 +154,7 @@ def parse_statement(pages: list[str]) -> dict:
         line = lines[i]
         i += 1
         if m := ACT.match(line):
-            act = acts.setdefault(int(m.group(1)), _act(m.group(2)))
+            act = acts.setdefault(int(m.group(1) or 1), _act(m.group(2)))
             while i < len(lines) and not SECTION.match(lines[i]) and not ACT.match(lines[i]):
                 act["title"] = f"{act['title']} {lines[i]}".strip()  # wrapped act title
                 i += 1
@@ -163,17 +164,17 @@ def parse_statement(pages: list[str]) -> dict:
             continue
         if m := SECTION.match(line):
             n = m.group(1)
-            if not n and i < len(lines) and lines[i].isdigit():
+            if m.group(1) is not None and not n and i < len(lines) and lines[i].isdigit():
                 n = lines[i]  # "Erlass Nr. Generelle Stellungnahme" + "2" on its own line
                 i += 1
-            if n:
-                act = acts.setdefault(int(n), _act(""))
+            if n or act is None:
+                act = acts.setdefault(int(n or 1), _act(""))
             target = field = None
             pending = []
             expect = {"Rückmeldung zur Gesamtvorlage"} if m.group(2) == "Generelle" else {"Titel"}
             continue
         m = FIELD.match(line)
-        label = m.group(1) if m else None
+        label = LABEL_ALIAS.get(m.group(1), m.group(1)) if m else None
         if label == "Titel" and not _akzeptanz_follows(lines[i:i + 4]):
             label = None
         if act is not None and label == "Anhang:":
