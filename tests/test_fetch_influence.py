@@ -82,6 +82,7 @@ def test_odata_all_follows_paging():
 def test_fetch_active_acts_status_and_dates(tmp_path):
     E = "https://fedlex.data.admin.ch/eli/cc/"
     s0 = "https://fedlex.data.admin.ch/vocabulary/enforcement-status/0"
+    s4 = "https://fedlex.data.admin.ch/vocabulary/enforcement-status/4"
     rows = [
         # explicit in-force status
         {"act": E + "1", "sr": "101", "status": s0, "entry": "", "end": "", "title": "BV", "abbr": "BV"},
@@ -93,12 +94,42 @@ def test_fetch_active_acts_status_and_dates(tmp_path):
         {"act": E + "4", "sr": "0.3", "status": "", "entry": "2999-01-01", "end": "", "title": "Y", "abbr": ""},
         # duplicate SR: explicit status wins over date-derived
         {"act": E + "5", "sr": "0.1", "status": s0, "entry": "1990-01-01", "end": "", "title": "T2", "abbr": ""},
+        # in force today, replaced at the same SR number by an act marked not yet in force
+        {"act": E + "6", "sr": "814.621", "status": s0, "entry": "2000-01-01", "end": "", "title": "VGV", "abbr": "VGV"},
+        {"act": E + "7", "sr": "814.621", "status": s4, "entry": "2998-01-01", "end": "", "title": "VerpV", "abbr": "VerpV"},
+        {"act": E + "8", "sr": "814.621", "status": s4, "entry": "2999-01-01", "end": "", "title": "Later", "abbr": ""},
+        # not yet in force, but no date set
+        {"act": E + "9", "sr": "0.4", "status": s4, "entry": "", "end": "", "title": "Z", "abbr": ""},
+        # in force since 2022, after an act that ended the day before
+        {"act": E + "10", "sr": "412.1", "status": s0, "entry": "2022-01-01", "end": "", "title": "New", "abbr": ""},
     ]
-    with mock.patch.object(fi, "sparql_csv", return_value=rows):
+    ended = [
+        {"act": E + "11", "sr": "412.1", "entry": "2010-01-01", "end": "2021-12-31", "title": "Old", "abbr": "O"},
+        # ... which itself replaced an act that ended the day it began
+        {"act": E + "14", "sr": "412.1", "entry": "", "end": "2010-01-01", "title": "Oldest", "abbr": ""},
+        # ended long before the act in force began: not its direct predecessor
+        {"act": E + "12", "sr": "101", "end": "1999-12-31", "title": "aBV", "abbr": "aBV"},
+        # the act a not-yet-in-force act replaces keeps that link
+        {"act": E + "13", "sr": "814.621", "end": "2000-01-01", "title": "Older", "abbr": ""},
+    ]
+    with mock.patch.object(fi, "sparql_csv", side_effect=[rows, ended]):
         got = fi.fetch_active_acts(tmp_path)
-    assert set(got) == {"101", "0.1"}
+    assert set(got) == {"101", "0.1", "0.3", "814.621", "412.1"}
+    assert got["412.1"]["in_force_from"] == "2022-01-01"
+    assert got["412.1"]["replaces"] == {"eli": E + "11", "title": "Old", "abbr": "O", "in_force_from": "2010-01-01",
+                                        "replaces": {"eli": E + "14", "title": "Oldest", "abbr": None}}
+    assert not fi.is_upcoming(got["412.1"]) and fi.is_upcoming(got["814.621"])
+    # marked as fetched before its date, so that a cached catalogue keeps treating it so
+    assert got["814.621"]["pending"] and "pending" not in got["412.1"] and "pending" not in got["814.621"]["replaces"]
     assert got["0.1"]["eli"] == E + "5" and got["0.1"]["abbr"] is None
-    assert json.loads((tmp_path / "fedlex_active_acts.json").read_text(encoding="utf-8")) == got
+    assert "in_force_from" not in got["101"]
+    assert got["0.3"]["in_force_from"] == "2999-01-01" and "replaces" not in got["0.3"]
+    # the next act to enter into force takes the SR number, and names the act it replaces
+    assert got["814.621"]["eli"] == E + "7" and got["814.621"]["in_force_from"] == "2998-01-01"
+    # ... keeping the replaced act's own predecessor, so consultations on either still reach the SR number
+    assert got["814.621"]["replaces"]["eli"] == E + "6" and got["814.621"]["replaces"]["abbr"] == "VGV"
+    assert got["814.621"]["replaces"]["replaces"]["eli"] == E + "13"
+    assert json.loads((tmp_path / fi.CATALOGUE).read_text(encoding="utf-8")) == got
 
 
 def test_web_url():
@@ -153,6 +184,10 @@ def test_committed_data_shape():
     assert vote_ids == {v["id"] for a in acts.values() for b in a["businesses"] for v in b["votes"]}
     for act in acts.values():
         assert act["fedlex_url"].startswith("https://www.fedlex.admin.ch/eli/")
+        assert "replaces" not in act or "in_force_from" in act
+        # An act kept in force may itself have replaced an earlier act: predecessor and successor are independent.
+        assert "replaced_by" not in act or (act["replaced_by"]["in_force_from"] and not fi.is_upcoming(act))
+        assert fi.PREV not in act["sr"]
         if "cites" in act:
             assert act["sr"] not in act["cites"] and act["cites"] != act["based_on"]
         for parent in act.get("based_on", []):
@@ -163,6 +198,8 @@ def test_committed_data_shape():
             assert all(v["id"] in vote_ids and isinstance(v["attributed"], bool) for v in b["votes"])
         for c in act["committees"]:
             assert c["number"] in comms and (c.get("via") is None or c["via"] in act["based_on"])
+    # Only businesses some act refers to are published.
+    assert set(biz) == {b["number"] for a in acts.values() for b in a["businesses"]}
     for b in biz.values():
         assert b["url"] is None or b["url"].startswith("https://www.parlament.ch/")
         for v in b["final_votes"]:
@@ -315,6 +352,59 @@ def test_short_partial_response_is_not_cached_as_no_preamble(tmp_path, monkeypat
     with pytest.raises(SystemExit):
         fi.fetch_preambles({"3.0": fi.FEDLEX_FILESTORE + "z.xml"}, tmp_path)
     assert json.loads((tmp_path / "fedlex_preambles_by_url.json").read_text(encoding="utf-8")) == {}
+
+
+def test_keep_in_force():
+    P = fi.PREV
+    # Upcoming X, Y, Z each cite the next, Z cites Q, which has a business; the acts in force at X, Y and Z
+    # have businesses of their own. Two steps reach Q from Y and Z, but X needs three: X keeps its act in force.
+    fallbacks = {"X": "X" + P, "Y": "Y" + P, "Z": "Z" + P}
+    direct = {"Q", "X" + P, "Y" + P, "Z" + P}
+    bases = {"X": ["Y"], "Y": ["Z"], "Z": ["Q"]}
+    assert fi.keep_in_force(fallbacks, direct, {"X", "Y", "Z"}, bases) == {"X"}
+    # Without Q, none of them can be linked, so all three keep their act in force. (Keeping only Z would
+    # let Y and X reach its business; erring towards the act in force still leaves every SR number a page.)
+    assert fi.keep_in_force(fallbacks, direct - {"Q"}, {"X", "Y", "Z"}, bases) == {"X", "Y", "Z"}
+    # An upcoming act with a business of its own always stands.
+    assert fi.keep_in_force({"A": "A" + P}, {"A", "A" + P}, set(), {}) == set()
+    # Keeping the act in force at B gives B other bases, which cuts C's path through B: C is kept too.
+    fallbacks = {"B": "B" + P, "C": "C" + P}
+    ordinances = {"B", "B" + P, "C", "C" + P}
+    bases = {"B": ["Q"], "B" + P: ["R"], "C": ["B"], "C" + P: []}
+    assert fi.keep_in_force(fallbacks, {"Q"}, ordinances, bases) == set()
+    assert fi.keep_in_force(fallbacks, set(), ordinances, bases) == {"B", "C"}
+    # A, in force, cites B, whose act in force has a business. The upcoming act at B has none and reaches Q
+    # only through C, so A would need three steps: B keeps its act in force, through which A reaches one.
+    fallbacks = {"B": "B" + P}
+    ordinances = {"A", "B", "C"}
+    bases = {"A": ["B"], "B": ["C"], "C": ["Q"]}
+    assert fi.keep_in_force(fallbacks, {"Q", "B" + P}, ordinances, bases) == {"B"}
+    # With a business of its own, the upcoming act at B stands, and A reaches it directly.
+    assert fi.keep_in_force(fallbacks, {"Q", "B", "B" + P}, ordinances, bases) == set()
+    # Where the act in force at B has no business either, keeping it would not help A.
+    assert fi.keep_in_force(fallbacks, {"Q"}, ordinances | {"B" + P}, bases) == set()
+    # Two steps: A cites D, which cites B. The upcoming act at B has no business and reaches Q in one step, so
+    # D reaches Q in two, but A would need three: B keeps its act in force, which A reaches in two.
+    bases = {"A": ["D"], "D": ["B"], "B": ["Q"]}
+    assert fi.keep_in_force(fallbacks, {"Q", "B" + P}, {"A", "D", "B"}, bases) == {"B"}
+    # The act in force at B may itself reach a business only through what it cites: A still reaches it.
+    bases = {"A": ["B"], "B": ["C"], "C": ["Q"], "B" + P: ["R"]}
+    assert fi.keep_in_force(fallbacks, {"Q", "R"}, {"A", "B", "C", "B" + P}, bases) == {"B"}
+    # Two SR numbers on A's old path, both replaced: A cites B, whose act in force cites R, whose act in force
+    # has a business. The upcoming acts at B (through C) and R reach Q, but A only through both old acts.
+    fallbacks = {"B": "B" + P, "R": "R" + P}
+    bases = {"A": ["B"], "B": ["C"], "C": ["Q"], "B" + P: ["R"], "R": ["Q"]}
+    assert fi.keep_in_force(fallbacks, {"Q", "R" + P}, {"A", "B", "C", "R", "B" + P}, bases) == {"B", "R"}
+    assert fi.basis_paths("A", {"A": ["B", "Q"], "B": ["R", "S"]}, {"Q", "R"}) == [["B", "R"], ["Q"]]
+
+
+def test_act_record_names_replacements_shallowly():
+    old = {"eli": "e/1", "title": "Old", "abbr": "O", "in_force_from": "2000-01-01", "replaces": {"eli": "e/0", "title": "Older", "abbr": None}}
+    new = {"eli": "e/2", "title": "New", "abbr": "N", "in_force_from": "2999-01-01", "replaces": old}
+    rec = fi.act_record("1.1", new)
+    assert rec["in_force_from"] == "2999-01-01"
+    assert rec["replaces"] == {"abbr": "O", "title": "Old", "eli": "e/1", "fedlex_url": fi.reader_url("e/1")}
+    assert "in_force_from" not in fi.act_record("1.1", {"eli": "e/3", "title": "T", "abbr": None})
 
 
 def test_split_output_round_trips():

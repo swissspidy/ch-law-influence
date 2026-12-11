@@ -16,7 +16,7 @@
   // Screen readers hear changes that come without a page change (and so without a focus move) through #status.
   const announce = (msg) => { $('#status').textContent = msg; };
   const show = (...nodes) => view.replaceChildren(...nodes.flat(Infinity).filter(x => x != null && x !== false));
-  const V = 6;                        // bump with the data layout; index.html preloads the same URLs
+  const V = 7;                        // bump with the data layout; index.html preloads the same URLs
   const getJson = (f) => fetch(`data/${f}?v=${V}`).then(r => { if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`); return r.json(); });
   // Final votes and consultations come in a second file, needed only on law and member pages. It is
   // requested once the first page is drawn, so the two downloads do not share the bandwidth.
@@ -174,6 +174,11 @@
   };
   const actLabel = (sr) => { const a = A[sr]; return a ? `${a.abbr ? a.abbr + ' · ' : ''}SR ${sr}` : `SR ${sr}`; };
   const fedlexUrl = (a) => a.fedlex_url;
+  // Acts published with a later date of entry into force carry it; the data is refreshed weekly, so compare with today here.
+  // Today is read on every call, so a page left open past midnight shows the new state on its next render.
+  const todayISO = () => new Date().toLocaleDateString('sv-SE');  // YYYY-MM-DD, local time
+  const isUpcoming = (a) => !!a.in_force_from && a.in_force_from > todayISO();
+  const longDate = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
   const plural = (n, one, many = one + 's') => `${n.toLocaleString('de-CH')} ${n === 1 ? one : many}`;
 
   // ------------------------------------------------------------ links & bits
@@ -260,7 +265,8 @@
 
   // ------------------------------------------------------------ search
   const index = [
-    ...Object.values(A).map(a => ({ kind: 'Law', key: [a.sr, a.abbr || ''], text: a.title || '', label: `SR ${a.sr} — ${a.abbr ? a.abbr + ': ' : ''}${a.title}`, href: `#/law/${a.sr}`, weight: a.based_on ? 0.2 : 0 })),
+    // An act that replaces another under the same SR number, or is about to be replaced, is found by the other name too.
+    ...Object.values(A).map(a => ({ kind: 'Law', key: [a.sr, a.abbr || '', a.replaces?.abbr || '', a.replaced_by?.abbr || ''], text: [a.title, a.replaces?.title, a.replaced_by?.title].filter(Boolean).join(' '), label: `SR ${a.sr} — ${a.abbr ? a.abbr + ': ' : ''}${a.title}`, href: `#/law/${a.sr}`, weight: a.based_on ? 0.2 : 0 })),
     ...Object.entries(P).map(([pid, p]) => ({ kind: 'Member', key: [p.name], text: p.name, label: `${p.name} (${who(p)})`, href: `#/person/${pid}`, weight: 0 })),
     ...Object.entries(C).map(([n, c]) => ({ kind: 'Committee', key: [c.abbr], text: c.name, label: `${c.abbr} — ${c.name}`, href: `#/committee/${n}`, weight: 0 })),
     ...Object.entries(O).map(([id, o]) => ({ kind: orgKind(id) ? 'Group' : 'Organisation', key: [o.name || ''], text: [orgName(id), o.lobby_group].filter(Boolean).join(' '), label: `${orgName(id)}${o.sector ? ' (' + o.sector + ')' : ''}`, href: `#/org/${id}`, weight: 0.1 + 0.9 / (1 + (orgMandates[id] || []).length + (orgBadges[id] || []).length) })),
@@ -313,6 +319,10 @@
     }
     const sectorRows = Object.entries(sectors).sort((x, y) => y[1].paid - x[1].paid);
     const maxPaid = sectorRows[0][1].paid;
+    // Upcoming acts, and those the site shows only as the successor named on the page of the act in force.
+    const soon = Object.values(A).flatMap(a => isUpcoming(a) ? [{ sr: a.sr, act: a, replaces: a.replaces }]
+      : a.replaced_by && isUpcoming(a.replaced_by) ? [{ sr: a.sr, act: a.replaced_by, replaces: a }] : [])
+      .sort((x, y) => x.act.in_force_from.localeCompare(y.act.in_force_from) || x.sr.localeCompare(y.sr, 'de', { numeric: true }));
     // Only mandates with a declared amount in francs; "paid" without an amount cannot be summed.
     const pay = {}, payOrg = {};
     let withAmount = 0, paidNoAmount = 0;
@@ -345,6 +355,12 @@
         stat(data.stats.persons, 'members of parliament'),
         stat(Object.keys(C).length, 'committees'),
         stat(data.stats.organisations, 'organisations', 'with a mandate or badge link')),
+      soon.length ? [
+        el('h2', { text: 'Entering into force soon' }),
+        el('p', { class: 'muted', text: 'Acts already published in Fedlex with a later date of entry into force. Where one replaces an act under the same SR number, its page says so.' }),
+        more(soon, 10, ({ sr, act: a, replaces: r }) => el('li', {}, lawLink(sr, `${a.abbr ? a.abbr + ' · ' : ''}SR ${sr}`), ` ${a.title} `, pill(`from ${longDate(a.in_force_from)}`),
+          r ? el('span', { class: 'muted', text: r.abbr && r.abbr === a.abbr ? ' replaces the current version' : ` replaces ${r.abbr || r.title}` }) : null)),
+      ] : null,
       el('h2', { text: 'Committees: how many members hold a paid mandate in the sectors they oversee' }),
       el('p', { class: 'muted', text: 'Share of each committee\'s members with at least one paid mandate at an organisation that Lobbywatch files under a sector the committee oversees. That is a sector overlap, not a finding that a particular law affects the organisation. Economic committees score high partly because their sector (Wirtschaft) is broad.' }),
       table(['Committee', 'Members', 'Paid in-sector', 'Share', 'Laws handled'], comms.map(c => tr(
@@ -411,6 +427,17 @@
     const out = [
       el('h2', { class: 'title', text: actLabel(sr) }),
       el('p', {}, el('a', { href: fedlexUrl(a), text: a.title }), el('span', { class: 'muted', text: ' (Fedlex)' })),
+      a.in_force_from ? el('p', { class: 'note' },
+        isUpcoming(a) ? ['Not yet in force: it ', el('strong', { text: `enters into force on ${longDate(a.in_force_from)}` }), '.']
+          : `In force since ${longDate(a.in_force_from)}.`,
+        a.replaces ? [` It ${isUpcoming(a) ? 'replaces' : 'replaced'} `,
+          el('a', { href: a.replaces.fedlex_url, text: a.replaces.title || a.replaces.abbr || 'the act' }),
+          isUpcoming(a) ? ', which applies until then under the same SR number.' : ' under the same SR number.'] : null) : null,
+      // The act in force, kept because nothing links the act that replaces it yet.
+      a.replaced_by ? el('p', { class: 'note' },
+        isUpcoming(a.replaced_by) ? 'It will be replaced on ' : 'It was replaced on ', el('strong', { text: longDate(a.replaced_by.in_force_from) }), ' by ',
+        el('a', { href: a.replaced_by.fedlex_url, text: a.replaced_by.title || a.replaced_by.abbr || 'a new act' }),
+        ' under the same SR number. Nothing links that act to parliament yet, so this page shows the act it replaces.') : null,
       el('div', { class: 'stats' },
         stat(comms.length, comms.length === 1 ? 'committee' : 'committees', a.based_on ? 'handled the laws it rests on' : 'pre-consulted it'),
         thenAll.size ? stat(thenAll.size, 'members when debated', `${stillAll.length} still in parliament`) : null,
