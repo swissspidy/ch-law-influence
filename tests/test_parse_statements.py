@@ -69,9 +69,107 @@ def test_senders_from_outline_skips_the_headings_some_letters_keep():
                (1, 3, "02 ZH"), (1, 4, "03 BE"), (2, 4, "Page 1"), (1, 5, "04 LU"),
                (1, 6, "05 VSKT"), (2, 6, "1 Allgemeine Bemerkungen"), (3, 7, "1.1 Geltungsbereich"),
                (1, 9, "06 ZG"), (1, 10, "07 FR")]
+    # the list of senders before the first one is no sender
     assert [(s["name"], s["first_page"], s["last_page"]) for s in ps.senders_from_outline(outline, 11)] == [
-        ("01 Auflistung der Stellungnahmen", 1, 2), ("02 ZH", 3, 3), ("03 BE", 4, 4), ("04 LU", 5, 5),
+        ("02 ZH", 3, 3), ("03 BE", 4, 4), ("04 LU", 5, 5),
         ("05 VSKT", 6, 8), ("06 ZG", 9, 9), ("07 FR", 10, 11)]
+
+
+def _senders(outline, n_pages=20):
+    return [(s["name"], s["category"], s["first_page"], s["last_page"])
+            for s in ps.senders_from_outline(outline, n_pages)]
+
+
+def test_bookmark_kind_tells_names_from_other_bookmarks():
+    kinds = {t: ps.bookmark_kind(t) for t in [
+        "Kanton Aargau", "02 ZH", "1. AG", "STN Kt. ZH", "Datenschutzguide.ch GmbH", "48Position_Genève",
+        "1 Kantone", "02_Politische Parteien", "STN Organisationen", "Organisationen (8)", "Weitere",
+        "4 Verzichte VNL Revision KESR", "Interessierte Kreise I", "A-B", "M-Q",
+        "1 Allgemeine Bemerkungen", "2.\u200bDetaillierte Bemerkungen zu den Änderungen", "Art. 7", "Gesamtwürdigung",
+        "Page 2", "Page 1", "Stellungnahme von", "img465", "a.pdf", "Mesdames, Messieurs,", "An:",
+        "01 Auflistung der Stellungnahmen", "Inhaltsverzeichnis", "Kontaktangaben zur Stellungnahme"]}
+    assert kinds == {
+        "Kanton Aargau": "sender", "02 ZH": "sender", "1. AG": "sender", "STN Kt. ZH": "sender",
+        "Datenschutzguide.ch GmbH": "sender", "48Position_Genève": "sender",
+        "1 Kantone": "category", "02_Politische Parteien": "category", "STN Organisationen": "category",
+        "Organisationen (8)": "category", "Weitere": "category", "4 Verzichte VNL Revision KESR": "category",
+        "Interessierte Kreise I": "category", "A-B": "range", "M-Q": "range",
+        "1 Allgemeine Bemerkungen": "heading", "2.\u200bDetaillierte Bemerkungen zu den Änderungen": "heading",
+        "Art. 7": "heading", "Gesamtwürdigung": "heading", "Page 2": "page",
+        "Page 1": "generic", "Stellungnahme von": "generic", "img465": "generic", "a.pdf": "generic",
+        "Mesdames, Messieurs,": "generic", "An:": "generic",
+        "01 Auflistung der Stellungnahmen": "front", "Inhaltsverzeichnis": "front",
+        "Kontaktangaben zur Stellungnahme": "section"}
+
+
+def test_senders_from_outline_keeps_category_leaves_unnamed():
+    # a bundle whose only bookmarks are its categories: each one's pages, without a name
+    outline = [(0, 1, "1 Kantone"), (0, 27, "2 Parteien"), (0, 40, "3 Verbände"), (0, 48, "4 Wirtschaft")]
+    assert _senders(outline, 60) == [(None, "1 Kantone", 1, 26), (None, "2 Parteien", 27, 39),
+                                     (None, "3 Verbände", 40, 47), (None, "4 Wirtschaft", 48, 60)]
+    # a range of senders' names is no category either
+    assert _senders([(0, 1, "A-B")], 9) == [(None, None, 1, 9)]
+
+
+def test_senders_from_outline_reads_each_category_at_its_own_depth():
+    # cantons as top-level leaves, the organisations one level down under their category
+    outline = [(0, 1, "ZH"), (0, 3, "BE"), (0, 5, "LU"), (0, 7, "STN Organisationen"),
+               (1, 7, "chemsuisse"), (1, 9, "SVP"), (1, 11, "SP")]
+    assert _senders(outline, 12) == [("ZH", None, 1, 2), ("BE", None, 3, 4), ("LU", None, 5, 6),
+                                     ("chemsuisse", "STN Organisationen", 7, 8),
+                                     ("SVP", "STN Organisationen", 9, 10), ("SP", "STN Organisationen", 11, 12)]
+    # senders filed one level too deep, under the last sender: their titles read like their siblings'
+    outline = [(0, 1, "STN Kt. AG"), (0, 3, "STN Kt. BE"), (0, 5, "STN Kt. ZH"),
+               (1, 6, "STN AFG"), (1, 8, "STN HEV Schweiz"), (1, 10, "STN KKJPD")]
+    assert [s[0] for s in _senders(outline, 12)] == [
+        "STN Kt. AG", "STN Kt. BE", "STN Kt. ZH", "STN AFG", "STN HEV Schweiz", "STN KKJPD"]
+    # the headings a letter keeps below its sender stay part of it
+    outline = [(0, 1, "STN Kt. AG"), (0, 3, "STN Kt. BE"), (0, 5, "STN Kt. ZH"),
+               (1, 6, "Datenschutz"), (1, 8, "Fazit"), (1, 10, "STN Kt. ZH Beilage")]
+    assert [s[0] for s in _senders(outline, 12)] == ["STN Kt. AG", "STN Kt. BE", "STN Kt. ZH"]
+
+
+def test_senders_from_outline_folds_letter_headings_into_their_sender():
+    outline = [(0, 1, "Kanton Bern"), (0, 2, "1. Allgemeine Bemerkungen"), (0, 3, "Art. 7"),
+               (0, 5, "Kanton Zug"), (0, 6, "Gesamtwürdigung"), (0, 7, "Kanton Uri")]
+    assert _senders(outline, 8) == [("Kanton Bern", None, 1, 4), ("Kanton Zug", None, 5, 6),
+                                    ("Kanton Uri", None, 7, 8)]
+    # a letter's first page bookmark starts a document whose sender it does not name; its later
+    # pages add to it
+    outline = [(0, 1, "Page 1"), (0, 2, "Page 2"), (0, 3, "Page 1"), (0, 5, "Kanton Uri")]
+    assert _senders(outline, 6) == [(None, None, 1, 2), (None, None, 3, 4), ("Kanton Uri", None, 5, 6)]
+    # where the bookmarks are mostly the letters' own, none of them is taken for a name
+    outline = [(0, 1, "Page 1"), (0, 2, "Page 2"), (0, 3, "Page 3"), (0, 4, "Familie"),
+               (0, 5, "Datenschutz"), (0, 6, "Tonaufnahme")]
+    assert _senders(outline, 7) == [(None, None, 1, 3), (None, None, 4, 5), (None, None, 6, 7)]
+    # a heading every letter repeats names none of them
+    outline = [(0, 1, "Weinverordnung"), (0, 3, "BE"), (0, 4, "Weinverordnung"), (0, 6, "Weinverordnung")]
+    assert _senders(outline, 7) == [(None, None, 1, 2), ("BE", None, 3, 3), (None, None, 4, 5), (None, None, 6, 7)]
+
+
+def test_senders_from_outline_keeps_enclosures_with_their_sender():
+    outline = [(0, 1, "Kanton GE"), (0, 3, "Kanton GE Annexe"), (0, 4, "Kanton NE Fragebogen"),
+               (0, 6, "1AG_Vernehmlassung des Regierungsrats des Kantons Aarau"),
+               (0, 7, "2AG_Beilage zur Vernehmlassung des Regierungsrats des Kantons Aargau"),
+               (0, 9, "Huawei AG"), (0, 10, "Huawei AG"),
+               (0, 11, "Conseil d'Etat de Genève Begleitschreiben"), (0, 12, "Conseil d'Etat de Genève Stellungnahme"),
+               (0, 13, "Conseil d'Etat vaudois Stellungnahme"), (0, 14, "Kanton Basel-Stadt Fragebogen"),
+               (0, 15, "Kanton Basel-Landschaft Brief")]
+    assert [(s[0], s[2], s[3]) for s in _senders(outline, 16)] == [
+        ("Kanton GE", 1, 3), ("Kanton NE Fragebogen", 4, 5),
+        ("1AG_Vernehmlassung des Regierungsrats des Kantons Aarau", 6, 8), ("Huawei AG", 9, 10),
+        ("Conseil d'Etat de Genève Begleitschreiben", 11, 12), ("Conseil d'Etat vaudois Stellungnahme", 13, 13),
+        ("Kanton Basel-Stadt Fragebogen", 14, 14), ("Kanton Basel-Landschaft Brief", 15, 16)]
+
+
+def test_senders_from_outline_marks_waivers():
+    outline = [(0, 1, "1 Kantone"), (1, 1, "Kt. AG"), (0, 3, "4 Verzichte VNL Revision KESR"),
+               (1, 3, "Verzicht auf STN AGV 05.04.2023"), (1, 4, "Verzicht (1)")]
+    assert ps.senders_from_outline(outline, 5) == [
+        {"name": "Kt. AG", "category": "1 Kantone", "first_page": 1, "last_page": 2},
+        {"name": "Verzicht auf STN AGV 05.04.2023", "category": "4 Verzichte VNL Revision KESR", "first_page": 3,
+         "waiver": True, "last_page": 3},
+        {"name": None, "category": "4 Verzichte VNL Revision KESR", "first_page": 4, "waiver": True, "last_page": 5}]
 
 
 def test_parse_statement_reads_overall_and_article_answers():
@@ -416,3 +514,31 @@ def test_find_senders_splits_bookmarks_at_contact_pages():
     assert [s["name"] for s in ps.find_senders([(0, 1, "1. Kantone"), (1, 1, "LU")], ["Brief", quoted])] == ["LU"]
     assert ps.find_senders([], ["", CONTACT_2026]) == [
         {"name": "Swissgrid AG", "category": None, "first_page": 2, "last_page": 2}]
+
+
+ANSWER_FORM = """Bundesamt für Lebensmittelsicherheit und Veterinärwesen BLV
+Vernehmlassung zur Totalrevision der Pflanzenschutzmittelverordnung
+Stellungnahme von
+Name / Firma / Organisation / Amt / Kanton: Standeskommission des
+Kantons Appenzell I.Rh.
+Abkürzung: Kt. AI
+Adresse: Marktgasse 2, 9050 Appenzell
+"""
+
+
+def test_find_senders_reads_the_answer_form():
+    blank = ANSWER_FORM.replace("Standeskommission des\nKantons Appenzell I.Rh.", "")
+    pages = ["Brief", ANSWER_FORM, "", ANSWER_FORM.replace("Standeskommission des\nKantons", "Bauernverband"), blank]
+    # without bookmarks, and in the pages of a bookmark that names no sender
+    for outline in ([], [(0, 1, "Stellungnahme von")]):
+        assert [(s["name"], s["first_page"], s["last_page"]) for s in ps.find_senders(outline, pages)][-3:] == [
+            ("Standeskommission des Kantons Appenzell I.Rh.", 2, 3), ("Bauernverband Appenzell I.Rh.", 4, 4),
+            (None, 5, 5)]
+    # in a bookmarked sender's pages it is that sender's form; on its first page it names nobody new
+    assert [(s["name"], s["first_page"]) for s in ps.find_senders([(0, 1, "Kanton AI"), (0, 4, "SBV")], pages)] == [
+        ("Kanton AI", 1), ("SBV", 4)]
+
+
+def test_find_senders_names_no_sender_for_an_empty_contact_field():
+    assert ps.find_senders([], [CONTACT_2026.replace("Swissgrid AG", "--")]) == [
+        {"name": None, "category": None, "first_page": 1, "last_page": 1}]
