@@ -390,6 +390,12 @@ def test_keep_in_force():
     # The act in force at B may itself reach a business only through what it cites: A still reaches it.
     bases = {"A": ["B"], "B": ["C"], "C": ["Q"], "B" + P: ["R"]}
     assert fi.keep_in_force(fallbacks, {"Q", "R"}, {"A", "B", "C", "B" + P}, bases) == {"B"}
+    # Two SR numbers on A's old path, both replaced: A cites B, whose act in force cites R, whose act in force
+    # has a business. The upcoming acts at B (through C) and R reach Q, but A only through both old acts.
+    fallbacks = {"B": "B" + P, "R": "R" + P}
+    bases = {"A": ["B"], "B": ["C"], "C": ["Q"], "B" + P: ["R"], "R": ["Q"]}
+    assert fi.keep_in_force(fallbacks, {"Q", "R" + P}, {"A", "B", "C", "R", "B" + P}, bases) == {"B", "R"}
+    assert fi.basis_paths("A", {"A": ["B", "Q"], "B": ["R", "S"]}, {"Q", "R"}) == [["B", "R"], ["Q"]]
 
 
 def test_act_record_names_replacements_shallowly():

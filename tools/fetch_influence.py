@@ -97,8 +97,9 @@ def norm_business(pid: str) -> str | None:
 
 # ---------------------------------------------------------------- 1. Fedlex
 
-# Versioned: v3 adds acts not yet in force and chains of replacements, so a catalogue cached before is not reused.
-CATALOGUE = "fedlex_active_acts_v3.json"
+# Versioned whenever what the catalogue holds, or which caches are dropped with it, changes, so that a catalogue
+# cached before is not reused and the caches built with it are dropped (v4: also the current-XML cache).
+CATALOGUE = "fedlex_active_acts_v4.json"
 # Caches that must match the catalogue: links of the acts it selects, and XML of its acts.
 CATALOGUE_DEPENDENT = ("fedlex_act_business.json", "fedlex_first_xml_urls.json", "fedlex_xml_urls.json")
 
@@ -468,9 +469,9 @@ def keep_in_force(fallbacks: dict[str, str], direct: set[str], ordinances: set[s
     upcoming act that cannot be linked in a round keeps its predecessor, even if keeping one would have let
     another through.
 
-    The same goes for ordinances that the upcoming acts cut off: where one no longer reaches a business, an
-    SR number within the two steps it follows whose upcoming act has no business of its own keeps its act in
-    force, if the ordinance reaches a business through that act.
+    The same goes for ordinances that the upcoming acts cut off: where one no longer reaches a business but
+    did with every act in force in place, the SR numbers along those paths whose upcoming act has no
+    business of its own keep their act in force, which restores the paths as they were.
     """
     def state(keep: set[str]) -> tuple[set[str], dict[str, list[str]]]:
         # For each SR number, the act not shown there: the upcoming one where the act in force is kept, and
@@ -479,6 +480,7 @@ def keep_in_force(fallbacks: dict[str, str], direct: set[str], ordinances: set[s
         linked = {k.removesuffix(PREV) for k in direct if k not in hidden}
         return linked, {k.removesuffix(PREV): bases.get(k, []) for k in ordinances if k not in hidden}
 
+    old_linked, old_view = state(set(fallbacks))  # every act in force in place, as before any replacement
     keep: set[str] = set()
     while True:
         linked, view = state(keep)
@@ -486,22 +488,27 @@ def keep_in_force(fallbacks: dict[str, str], direct: set[str], ordinances: set[s
         lost = {sr for sr in fallbacks if sr not in keep and sr not in linked and sr not in reached}
         if not lost:
             # Ordinances shown that reach no business. (Upcoming acts that cannot be linked are dealt with
-            # above, by keeping their own predecessor.) Along the two steps ordinance_parents() follows, an SR
-            # number whose upcoming act has no business keeps its act in force if that lets one reach a business.
+            # above, by keeping their own predecessor.) One that reached a business with every act in force
+            # in place keeps the acts in force along those paths, where the upcoming act has no business.
             for sr in view:
                 if sr in linked or sr in reached or (sr in fallbacks and sr not in keep):
                     continue
-                first = cited_bases(sr, view)
-                steps = first + [b for d in first if d not in linked for b in cited_bases(d, view)]
-                for b in dict.fromkeys(steps):
-                    if b in fallbacks and b not in keep | lost and b not in linked:
-                        trial_linked, trial_view = state(keep | lost | {b})
-                        if ordinance_parents(sr, trial_view, trial_linked):
-                            lost.add(b)
-                            break
+                for path in basis_paths(sr, old_view, old_linked):
+                    lost |= {b for b in path if b in fallbacks and b not in keep and b not in linked}
         if not lost:
             return keep
         keep |= lost
+
+
+def basis_paths(sr: str, bases: dict[str, list[str]], linked: set[str]) -> list[list[str]]:
+    """The paths of at most two steps along which ordinance_parents() finds the acts with businesses."""
+    out = []
+    for b in cited_bases(sr, bases):
+        if b in linked:
+            out.append([b])
+        else:
+            out += [[b, c] for c in cited_bases(b, bases) if c in linked]
+    return out
 
 
 def cited_bases(sr: str, bases: dict[str, list[str]]) -> list[str]:
