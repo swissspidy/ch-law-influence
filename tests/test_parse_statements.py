@@ -417,6 +417,30 @@ def test_download_leaves_no_file_when_an_answer_comes_after_the_deadline(tmp_pat
     assert not list(tmp_path.iterdir())
 
 
+def test_download_gives_up_on_a_body_read_that_stalls_near_the_deadline(tmp_path, monkeypatch):
+    release = threading.Event()
+
+    class Stall(_Resp):
+        def read1(self, n=-1):  # the first bytes come at once, then the server goes quiet
+            if self.tell():
+                release.wait(10)
+            return super().read1(min(n, 100))
+
+    def urlopen(req, timeout):
+        return Stall(b"%PDF-1.4\n" + b"x" * 1000 + b"\n%%EOF\n", 200, {"Content-Length": "1016"})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=start + 0.3)
+    assert time.monotonic() - start < 2  # not the 10 s the read would have blocked
+    release.set()
+    for t in threading.enumerate():
+        if t is not threading.current_thread() and t.daemon:
+            t.join(5)
+    assert not list(tmp_path.iterdir())
+
+
 def test_download_stops_after_a_bounded_number_of_attempts(tmp_path, monkeypatch):
     sizes = iter(range(100, 100000, 100))  # every attempt gets a little further, none completes
     calls = []
