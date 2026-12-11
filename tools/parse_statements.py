@@ -257,15 +257,27 @@ def parse(cid: str, refresh: bool = False) -> dict:
             print(f"[fedlex] downloading {url} ...", file=sys.stderr)
             download(url, pdf)
             source.write_text(url + "\n")
-        pages = pdf_pages(pdf)
+        snapshot = Path(tempfile.mkdtemp(dir=CACHE)) / pdf.name
+        os.link(pdf, snapshot)  # text and bookmarks from the same file, even if pdf is replaced meanwhile
+        try:
+            pages, outline = pdf_pages(snapshot), pdf_outline(snapshot)
+        finally:
+            snapshot.unlink()
+            snapshot.parent.rmdir()
         n_pages += len(pages)
-        for s in senders_from_outline(pdf_outline(pdf), len(pages)):
+        for s in senders_from_outline(outline, len(pages)):
             s.update(parse_statement(pages[s["first_page"] - 1:s["last_page"]]), source=url)
             senders.append(s)
     out = {"consultation": cid, "sources": urls, "pages": n_pages, "senders": senders}
-    tmp = out_path.with_suffix(".json.part")  # keep the last complete result until this one is
-    tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(out_path)
+    # keep the last complete result until this one is; a staging file per run
+    fd, name = tempfile.mkstemp(dir=CACHE, prefix=out_path.name, suffix=".part")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False, indent=1)
+        os.replace(name, out_path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
     return out
 
 
@@ -297,8 +309,11 @@ def main() -> int:
     print(f"{data['pages']} pages, {len(senders)} senders ({len(form)} with form answers, "
           f"{sum(1 for s in senders if s['attachments'])} with attachments) in {time.time() - t0:.1f}s")
     print("by category:", dict(collections.Counter((s["category"] or "?").split(" / ")[0] for s in senders)))
-    titles = {n: a["title"] for s in form for n, a in s["acts"].items() if a["title"]}
-    for n, title in sorted(titles.items()):
+    titles: dict[str, str] = {}
+    for s in form:
+        for n, a in s["acts"].items():  # some layouts print no act title
+            titles[n] = titles.get(n) or a["title"] or "(no title in the PDF)"
+    for n, title in sorted(titles.items(), key=lambda kv: int(kv[0])):
         if args.act and n != args.act:
             continue
         acts = [s["acts"][n] for s in form if n in s["acts"]]
