@@ -133,6 +133,7 @@ def test_summarize_drops_form_prompts_long_titles_annexes_and_refusals():
         _sender("Kanton Genf", "Kantone", "Rückmeldung eingeben", [("A" * 300, "Zustimmung"), ("Art. 2", "Rückmeldung eingeben")]),
         _sender("Kanton GE Annexe", "Kantone"),
         _sender("Kt. ZG Verzicht auf STN", "Kantone"),
+        {**_sender(None, "Kantone"), "waiver": True},  # a refusal the parser marked
         _sender("Kanton Uri", "Kantone"),
         _sender("Inhaltsverzeichnis", None),
         _sender("Kanton Uri", "Kantone"),  # its second document
@@ -142,6 +143,13 @@ def test_summarize_drops_form_prompts_long_titles_annexes_and_refusals():
     assert out["acts"]["1"]["articles"] == [{"title": "A" * 199 + "…", "stances": {"Zustimmung": 1}}]
     assert [s["name"] for s in out["senders"]] == ["Kanton Genf", "Kanton Uri"]
     assert out["senders_checked"]
+
+
+def test_summarize_counts_a_senders_documents_once():
+    senders = [_sender(n, "Kantone") for n in
+               ["Kanton NW Brief", "Kanton NW FB", "LU 01", "LU 02 FDK", "Kanton ZH Brief", "Kanton UR", "SO 01"]]
+    out = bs.summarize("proj/2025/1/cons_1", ["u"], senders, 20)
+    assert [s["name"] for s in out["senders"]] == ["Kanton NW", "LU", "Kanton ZH Brief", "Kanton UR", "SO 01"]
 
 
 @pytest.mark.parametrize("names, pages, ok", [

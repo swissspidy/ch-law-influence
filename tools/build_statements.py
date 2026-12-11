@@ -101,6 +101,16 @@ NOT_A_SENDER = re.compile(r"\b(?:Annexe?s?|Anh[aä]nge?|Beilagen?)\b|\bVerzicht 
 # Bookmarks of a bundle's own pages: its contents, cover, list of senders
 OWN_PAGES = re.compile(r"^(?:Inhalt.*|Deckblatt|Titelblatt|Übersicht.*|Auflistung.*|Verzeichnis.*|Liste\b.*"
                        r"|(?:Vernehmlassungs)?[Tt]eilnehmende.*|Teilnehmer.*|Zusammenstellung.*|\d+)$", re.I)
+# What tells one sender's documents apart: "Kanton NW Brief" / "Kanton NW FB", "LU 01" / "LU 02 FDK"
+DOCUMENT = re.compile(r"\s+(?:0?\d\b.*|Brief|Begleitbrief|Begleitschreiben|FB|Fragebogen|Formular|Antwortformular"
+                      r"|Stellungnahme|Vernehmlassungsantwort)$", re.I)
+
+
+def sender_base(name: str) -> str:
+    """A sender's name without the label of one of its documents."""
+    return DOCUMENT.sub("", name).strip() or name
+
+
 # Bookmarks that head a group or a section rather than name a sender
 HEADING = re.compile(r"""^(?:(?:STN|Stellungnahmen?)\s+)?(?:
     (?:der\s+)?(?:Kantone?|(?:politische\s+)?Parteien|(?:Dach)?verbände|Organisationen|Weitere\b.*|Übrige\b.*
@@ -148,8 +158,13 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
         overall = {n: v for n, a in s.get("acts", {}).items() if (v := clean_stance(a["overall"]))}
         if overall:
             row["overall"] = overall
-        elif row["name"] and (NOT_A_SENDER.search(row["name"]) or OWN_PAGES.match(row["name"])
+        elif s.get("waiver") or row["name"] and (NOT_A_SENDER.search(row["name"]) or OWN_PAGES.match(row["name"])
                               or any(r["name"] == row["name"] for r in rows)):  # a sender's second document
+            continue
+        elif row["name"] and rows and rows[-1]["name"] and "overall" not in rows[-1] \
+                and rows[-1]["category"] == row["category"] \
+                and sender_base(rows[-1]["name"]) == sender_base(row["name"]):  # its next document
+            rows[-1]["name"] = sender_base(row["name"])
             continue
         rows.append(row)
     checked = senders_checked(rows, pages)
