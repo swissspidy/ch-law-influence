@@ -53,8 +53,8 @@ def test_summarize_counts_stances_and_keeps_senders():
         {"title": "Art. 1", "stances": {"Zustimmung": 1, "Ablehnung": 1}},
         {"title": "Art. 2", "stances": {"Ablehnung": 1}}]}}
     assert out["senders"] == [
-        {"name": "Kanton Bern", "category": "Kantone", "overall": {"1": "Zustimmung"}},
-        {"name": "Kanton Uri", "category": "Kantone", "overall": {"1": "Ablehnung"}},
+        {"name": "Kanton Bern", "category": "Kantone", "form": True, "overall": {"1": "Zustimmung"}},
+        {"name": "Kanton Uri", "category": "Kantone", "form": True, "overall": {"1": "Ablehnung"}},
         {"name": "SVP", "category": "Parteien"}]
     assert (out["sources"], out["pages"], out["version"]) == (["u"], 12, bs.VERSION)
 
@@ -174,7 +174,7 @@ def test_an_unchecked_list_keeps_only_the_form_submissions():
                _sender(None, None), _sender("Swissgrid AG", None, "Zustimmung")]
     out = bs.summarize("proj/2025/1/cons_1", ["u"], senders, 40)
     assert not out["senders_checked"]
-    assert out["senders"] == [{"name": "Swissgrid AG", "category": None, "overall": {"1": "Zustimmung"}}]
+    assert out["senders"] == [{"name": "Swissgrid AG", "category": None, "form": True, "overall": {"1": "Zustimmung"}}]
     assert bs.index_entry(out) == {"senders": None, "form": 1}
     nothing = bs.summarize("proj/2025/1/cons_1", ["u"], [_sender("Kantone", None)], 40)
     assert bs.index_entry(nothing) is None  # nothing to show: not listed
@@ -194,3 +194,58 @@ def test_wanted_keeps_the_sites_consultations_since_2021_newest_first():
                                  "proj/2024/2/cons_1": {"start": "2024-04-01"}}}
     urls = {"proj/2020/1/cons_1": ["x"], "proj/2021/1/cons_1": ["y"], "proj/2024/1/cons_1": ["z"], "proj/9/9/cons_1": ["q"]}
     assert list(bs.wanted(details, urls)) == ["proj/2024/1/cons_1", "proj/2021/1/cons_1"]
+
+
+def test_summarize_leaves_out_waivers_and_non_answers():
+    senders = [
+        _sender("Kanton Bern", "Kantone", "Zustimmung"),
+        _sender("Kanton Uri", "Kantone", "Verzicht auf Stellungnahme (durch VE)"),  # a waiver through the form
+        _sender("Kanton Zug", "Kantone", "Keine Rückmeldung", [("Art. 1", "Ablehnung")]),  # answers an article
+        _sender("Kanton Glarus", "Kantone", "Rückmeldung eingeben"),  # sent the form, answered in prose
+        _sender("KKJPD", "Verzichte"), _sender("Kanton Bern (Verzicht)", "Kantone"), _sender("Begleitmail zu Stretto", None),
+    ]
+    out = bs.summarize("proj/2025/1/cons_1", ["u"], senders, 12)
+    assert [(s["name"], s.get("overall")) for s in out["senders"]] == [
+        ("Kanton Bern", {"1": "Zustimmung"}), ("Kanton Zug", None), ("Kanton Glarus", None)]
+    assert out["acts"]["1"]["overall"] == {"Zustimmung": 1}
+    assert bs.index_entry(out) == {"senders": 3, "form": 3}
+    # unchecked, the form submission without an overall answer is still listed and counted
+    out = bs.summarize("proj/2025/1/cons_1", ["u"], senders + [_sender("Kantone", None)] * 3, 400)
+    assert not out["senders_checked"] and bs.index_entry(out) == {"senders": None, "form": 3}
+
+
+def test_summarize_counts_a_senders_documents_once_wherever_they_are():
+    senders = [_sender(n, "Organisationen") for n in
+               ["1a SGV", "Kanton Bern", "1b SGV", "SSK Brief FR", "SSK", "2Beilage", "Foulards Violets", "Foulards Violets"]]
+    senders.append(_sender("Foulards Violets", "Weitere"))  # the same name in another category
+    out = bs.summarize("proj/2025/1/cons_1", ["u"], senders, 20)
+    assert [s["name"] for s in out["senders"]] == ["SGV", "Kanton Bern", "SSK", "Foulards Violets"]
+
+
+def test_summarize_leaves_the_few_headings_out_of_a_checked_list():
+    names = ["interessierte Kreise Zusammenfassung", "Sammelmappe3"] + [f"Firma {chr(65 + n // 26)}{chr(65 + n % 26)}" for n in range(30)]
+    out = bs.summarize("proj/2025/1/cons_1", ["u"], [_sender(n, None) for n in names], 60)
+    assert out["senders_checked"] and len(out["senders"]) == 30
+
+
+def test_summarize_keeps_articles_apart_whose_titles_are_cut_alike():
+    senders = [_sender("A", None, None, [("T" * 199 + "01", "Zustimmung")]),
+               _sender("B", None, None, [("T" * 199 + "02", "Ablehnung")])]
+    arts = bs.summarize("proj/2025/1/cons_1", ["u"], senders, 4)["acts"]["1"]["articles"]
+    assert [a["stances"] for a in arts] == [{"Zustimmung": 1}, {"Ablehnung": 1}]
+    assert {a["title"] for a in arts} == {"T" * 199 + "…"}
+
+
+def test_summarize_drops_acts_without_answers():
+    senders = [_sender("Kanton Bern", None, "Keine Rückmeldung", [("Art. 1", "Rückmeldung eingeben")])]
+    senders[0]["acts"]["1"]["articles"][0]["stance"] = "Rückmeldung eingeben"
+    out = bs.summarize("proj/2025/1/cons_1", ["u"], senders + [_sender("Kantone", None)] * 3, 400)
+    assert out["acts"] == {} and bs.index_entry(out) == {"senders": None, "form": 1}
+
+
+def test_build_keeps_summaries_when_many_seem_to_have_left(tmp_path, monkeypatch):
+    monkeypatch.setattr(bs, "OUT", tmp_path)
+    for n in range(10):
+        (tmp_path / f"proj_2020_{n}_cons_1.json").write_text("{}")
+    bs.build({"proj/2025/1/cons_1": ["a"]}, 3600, read=lambda *a: ([], 1))
+    assert len(list(tmp_path.glob("proj_2020_*.json"))) == 10

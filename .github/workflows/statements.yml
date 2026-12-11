@@ -53,6 +53,24 @@ jobs:
         with:
           name: statements
           path: docs/data/statements
+      - name: Check the summaries
+        # the job that wrote them read outside PDFs: publish nothing but well-formed summaries
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re, sys
+          d = pathlib.Path("docs/data/statements")
+          bad = [p for p in d.rglob("*") if p.is_file() and not re.fullmatch(r"index\.json|proj_\d{4}_\d+_cons_\d+\.json", p.name)]
+          bad += [p for p in d.rglob("*") if p.is_dir()]
+          for p in d.glob("*.json"):
+              try:
+                  data = json.loads(p.read_text(encoding="utf-8"))
+              except ValueError:
+                  bad.append(p); continue
+              if p.stat().st_size > 2_000_000 or not isinstance(data, dict):
+                  bad.append(p)
+          if bad:
+              sys.exit(f"unexpected files: {[str(p) for p in bad][:20]}")
+          PY
       - name: Commit if changed
         run: |
           git add -A docs/data/statements

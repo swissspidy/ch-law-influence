@@ -347,6 +347,19 @@ def test_download_starts_no_retry_after_its_deadline(tmp_path, monkeypatch):
     assert len(calls) == 2  # the first attempt got somewhere; the next retry would wait past the deadline
 
 
+def test_download_stops_a_transfer_that_runs_past_its_deadline(tmp_path, monkeypatch):
+    clock = iter(range(1000, 2000, 10))
+
+    def urlopen(req, timeout):  # a slow server that keeps sending
+        return _Resp(b"%PDF-1.4\n" + b"x" * (5 << 20), 200, {"Content-Length": str((5 << 20) + 9)})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ps.time, "monotonic", lambda: next(clock))
+    with pytest.raises(TimeoutError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=1015)
+
+
 def test_download_stops_after_a_bounded_number_of_attempts(tmp_path, monkeypatch):
     sizes = iter(range(100, 100000, 100))  # every attempt gets a little further, none completes
     calls = []
@@ -410,6 +423,19 @@ Anhang: Lt CE VD - DFI
     assert [(a["title"], a["stance"]) for a in act["articles"]] == [
         ("Art. 3 Mindestanzahl Arzneimittelpackungen und standardisierte Tagesdosen von Arzneimitteln", "Enthaltung")]
     assert st["attachments"] == ["Lt CE VD - DFI"]
+
+
+def test_parse_statement_keeps_two_unnumbered_acts_apart():
+    page = """Rückmeldung zu: Verordnung über das Inverkehrbringen von Holz
+Generelle Stellungnahme
+Rückmeldung zur Gesamtvorlage Eher Zustimmung
+Rückmeldung zu: Erläuternder Bericht zur Eröffnung des Vernehmlassungsverfahrens
+Generelle Stellungnahme
+Rückmeldung zur Gesamtvorlage Keine Rückmeldung
+"""
+    acts = ps.parse_statement([page])["acts"]
+    assert {n: (a["title"][:20], a["overall"]) for n, a in acts.items()} == {
+        "1": ("Verordnung über das ", "Eher Zustimmung"), "2": ("Erläuternder Bericht", "Keine Rückmeldung")}
 
 
 def test_parse_statement_reads_the_2024_labels():

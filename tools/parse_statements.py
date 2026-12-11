@@ -23,7 +23,6 @@ import html
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -75,7 +74,7 @@ def download(url: str, path: Path, deadline: float | None = None) -> None:
         failures = 0
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
-                expected = _fetch_into(url, tmp, state)
+                expected = _fetch_into(url, tmp, state, deadline)
                 check_complete(tmp, expected)
                 tmp.replace(path)
                 return
@@ -94,7 +93,7 @@ def download(url: str, path: Path, deadline: float | None = None) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def _fetch_into(url: str, tmp: Path, state: dict) -> int:
+def _fetch_into(url: str, tmp: Path, state: dict, deadline: float | None = None) -> int:
     """Append the rest of `url` to the bytes `tmp` holds, or fetch it whole; return its full size
     (0 if the server does not say). A resume names the file it continues (If-Range), so a file
     replaced meanwhile comes whole instead of being spliced onto the old one's start."""
@@ -121,7 +120,10 @@ def _fetch_into(url: str, tmp: Path, state: dict) -> int:
         with tmp.open(mode) as f:
             if mode == "wb":  # only once the old bytes are gone: a resume must name the file it continues
                 state["validator"] = resp.headers.get("ETag") or resp.headers.get("Last-Modified")
-            shutil.copyfileobj(resp, f, 1 << 20)
+            while chunk := resp.read(1 << 20):  # not copyfileobj: a slow server must not outlast the deadline
+                f.write(chunk)
+                if deadline is not None and time.monotonic() > deadline:
+                    raise TimeoutError("download deadline passed")
     return total
 
 
@@ -378,6 +380,8 @@ def senders_from_outline(outline: list[tuple[int, int, str]], n_pages: int) -> l
             prev["name"] = prev["name"] or snd["name"]  # two bookmarks on one page: one sender
             prev["category"] = prev["category"] or snd["category"]
             prev["_title"] = prev["_title"] or snd["_title"]
+            if snd.get("waiver"):
+                prev["waiver"] = True
             continue
         out.append(snd)
     for i, s in enumerate(out):
@@ -484,7 +488,11 @@ def parse_statement(pages: list[str]) -> dict:
         line = lines[i]
         i += 1
         if m := ACT.match(line):
-            act = acts.setdefault(int(m.group(1) or 1), _act(m.group(2)))
+            if m.group(1):
+                n = int(m.group(1))
+            else:  # "Rückmeldung zu:" names the act but not its number: the draft, then e.g. the report
+                n = next((k for k, a in acts.items() if a["title"].startswith(m.group(2).strip())), len(acts) + 1)
+            act = acts.setdefault(n, _act(m.group(2)))
             while i < len(lines) and not SECTION.match(lines[i]) and not ACT.match(lines[i]):
                 act["title"] = f"{act['title']} {lines[i]}".strip()  # wrapped act title
                 i += 1

@@ -27,7 +27,7 @@ import fetch_influence as fi  # noqa: E402
 import parse_statements as ps  # noqa: E402
 
 SINCE = "2021-01-01"  # older bundles rarely have bookmarks that name the senders
-VERSION = 2  # bump when the summary layout or the parser changes, to rebuild every summary
+VERSION = 3  # bump when the summary layout or the parser changes, to rebuild every summary
 OUT = fi.ROOT / "docs/data/statements"
 DETAILS = fi.ROOT / "docs/data/influence-details.json"
 
@@ -86,7 +86,12 @@ def clean_stance(stance: str | None) -> str | None:
     """A form's answer, or None for a field left as the form's prompt ("Rückmeldung eingeben") or
     text that is no answer at all."""
     s = re.sub(r"^\(Dropdown auswählen\)\s*", "", stance or "").strip()
-    return None if not s or s == "Rückmeldung eingeben" or len(s) > 60 else s
+    return None if not s or s == "Rückmeldung eingeben" or NON_ANSWER.match(s) or len(s) > 60 else s
+
+
+# Answers that say the sender gives none: not counted as a stance, and a submission with nothing else
+# is a waiver, not a statement
+NON_ANSWER = re.compile(r"^(?:Keine Rückmeldung|Keine Angabe|Verzicht auf Stellungnahme)(?: \(durch VE\))?$")
 
 
 def clean_title(title: str | None, limit: int = 200) -> str | None:
@@ -97,18 +102,21 @@ def clean_title(title: str | None, limit: int = 200) -> str | None:
 
 
 # Bookmarks that are part of another sender's statement, or no statement: "Kanton GE Annexe", "Kt. ZG Verzicht auf STN"
-NOT_A_SENDER = re.compile(r"\b(?:Annexe?s?|Anh[aä]nge?|Beilagen?)\b|\bVerzicht auf (?:STN|Stellungnahme)", re.I)
+NOT_A_SENDER = re.compile(r"(?<![^\W\d_])(?:Annexe?s?|Anh[aä]nge?|Beilagen?)\b|\bVerzicht|\bBegleitmail", re.I)
 # Bookmarks of a bundle's own pages: its contents, cover, list of senders
 OWN_PAGES = re.compile(r"^(?:Inhalt.*|Deckblatt|Titelblatt|Übersicht.*|Auflistung.*|Verzeichnis.*|Liste\b.*"
                        r"|(?:Vernehmlassungs)?[Tt]eilnehmende.*|Teilnehmer.*|Zusammenstellung.*|\d+)$", re.I)
 # What tells one sender's documents apart: "Kanton NW Brief" / "Kanton NW FB", "LU 01" / "LU 02 FDK"
 DOCUMENT = re.compile(r"\s+(?:0?\d\b.*|Brief|Begleitbrief|Begleitschreiben|FB|Fragebogen|Formular|Antwortformular"
-                      r"|Stellungnahme|Vernehmlassungsantwort)$", re.I)
+                      r"|Stellungnahme|Vernehmlassungsantwort|\(?(?:DE|FR|IT|d|f|i)\)?)$", re.I)
 
 
 def sender_base(name: str) -> str:
-    """A sender's name without the label of one of its documents."""
-    return DOCUMENT.sub("", name).strip() or name
+    """A sender's name without the labels of one of its documents: "1a SGV" -> "SGV", "SGV Brief FR" -> "SGV"."""
+    base = re.sub(r"^\d+[a-z]\s+", "", name)
+    while (shorter := DOCUMENT.sub("", base).strip()) and shorter != base:
+        base = shorter
+    return base or name
 
 
 # Bookmarks that head a group or a section rather than name a sender
@@ -119,7 +127,7 @@ HEADING = re.compile(r"""^(?:(?:STN|Stellungnahmen?)\s+)?(?:
   | \d+(?:\.\d+)*\.?(?:\s.*)?                         # a number, or a numbered heading: "1. Grundsätzliche Bemerkungen"
   | (?:Art\.?|Artikel)\s*\d.*
   | Stellungnahmen?(?:\s+von)? | Allgemeine?\s+Bemerkungen.* | Grundsätzliche\s+Bemerkungen.* | Gesamtwürdigung
-  | Zusammenfassung.* | Einleitung | Ausgangslage | Fazit | Schlussbemerkungen? | Inhalt.* | Auflistung.*
+  | .*\bZusammenfassung.* | Sammelmappe\s*\d* | Begleitmail.* | Einleitung | Ausgangslage | Fazit | Schlussbemerkungen? | Inhalt.* | Auflistung.*
   | Begleitschreiben.* | Antwortformular.* | Fragebogen.* | Mesdames.* | Sehr\s+geehrte.* | img\d*.* | Datenschutz
 )$""", re.X | re.I)
 
@@ -130,7 +138,7 @@ def senders_checked(rows: list[dict], pages: int) -> bool:
     comes from its contact page and needs no check."""
     if not rows or pages / len(rows) > 30:
         return False
-    names = [r["name"] for r in rows if "overall" not in r]
+    names = [r["name"] for r in rows if not r.get("form")]
     named = [n for n in names if n]
     if len(names) - len(named) > len(names) / 2:  # mostly documents without a name
         return False
@@ -149,25 +157,35 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
             if stance := clean_stance(a["overall"]):
                 act["overall"][stance] += 1
             for art in a["articles"]:
-                if stance := clean_stance(art["stance"]):
-                    key = clean_title(art["title"]) or "(no title)"
-                    act["articles"].setdefault(key, collections.Counter())[stance] += 1
-    rows = []
+                if stance := clean_stance(art["stance"]):  # counted by the whole title, shown shortened
+                    act["articles"].setdefault(art["title"] or "(no title)", collections.Counter())[stance] += 1
+    rows: list[dict] = []
     for s in senders:
         row = {"name": clean_name(s["name"]), "category": clean_category(s["category"])}
-        overall = {n: v for n, a in s.get("acts", {}).items() if (v := clean_stance(a["overall"]))}
-        if overall:
-            row["overall"] = overall
-        elif s.get("waiver") or row["name"] and (NOT_A_SENDER.search(row["name"]) or OWN_PAGES.match(row["name"])
-                              or any(r["name"] == row["name"] for r in rows)):  # a sender's second document
+        if s.get("acts"):  # an online-form submission: named on its contact page
+            row["form"] = True
+            overall = {n: v for n, a in s["acts"].items() if (v := clean_stance(a["overall"]))}
+            if overall:
+                row["overall"] = overall
+            elif s.get("waiver") or any(re.search(r"\bVerzicht", a["overall"] or "") for a in s["acts"].values()):
+                continue  # it waives its statement
+            rows.append(row)
             continue
-        elif row["name"] and rows and rows[-1]["name"] and "overall" not in rows[-1] \
-                and rows[-1]["category"] == row["category"] \
-                and sender_base(rows[-1]["name"]) == sender_base(row["name"]):  # its next document
-            rows[-1]["name"] = sender_base(row["name"])
+        name = row["name"]
+        if s.get("waiver") or re.search(r"\bVerzicht", row["category"] or "") or name and (
+                NOT_A_SENDER.search(name) or OWN_PAGES.match(name)):
+            continue
+        if name and (same := next((r for r in rows if not r.get("form") and r["name"] and (
+                r["name"] == name or (r["category"] == row["category"]
+                                      and sender_base(r["name"]) == sender_base(name)))), None)):
+            if same["name"] != name:
+                same["name"] = sender_base(name)  # another document of a sender listed already
             continue
         rows.append(row)
     checked = senders_checked(rows, pages)
+    if checked:  # a list with hardly any headings: leave those few out
+        rows = [r for r in rows if r.get("form") or not (r["name"] and HEADING.match(r["name"])
+                                                         and not r["name"][0].isdigit())]
     return {
         "consultation": cid,
         "version": VERSION,
@@ -175,10 +193,11 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
         "pages": pages,
         # unchecked: only the form submissions, whose names come from their contact pages
         "senders_checked": checked,
-        "senders": rows if checked else [r for r in rows if "overall" in r],
+        "senders": rows if checked else [r for r in rows if r.get("form")],
         "acts": {n: {"title": a["title"], "overall": dict(a["overall"].most_common()),
-                     "articles": [{"title": t, "stances": dict(c.most_common())} for t, c in a["articles"].items()]}
-                 for n, a in sorted(acts.items(), key=lambda kv: int(kv[0]))},
+                     "articles": [{"title": clean_title(t), "stances": dict(c.most_common())}
+                                  for t, c in a["articles"].items()]}
+                 for n, a in sorted(acts.items(), key=lambda kv: int(kv[0])) if a["overall"] or a["articles"]},
     }
 
 
@@ -217,7 +236,7 @@ def is_current(path: Path, urls: list[str]) -> bool:
 def index_entry(summary: dict) -> dict | None:
     """What the site needs before it loads a summary: enough for its one-line description. senders is
     None where the bundle's list did not pass the checks; no entry where nothing else was read either."""
-    form = sum(1 for s in summary["senders"] if s.get("overall"))
+    form = sum(1 for s in summary["senders"] if s.get("form"))
     if not summary["senders_checked"] and not form and not summary["acts"]:
         return None
     return {"senders": len(summary["senders"]) if summary["senders_checked"] else None, "form": form}
@@ -262,10 +281,18 @@ def build(todo: dict[str, list[str]], budget_s: float, read=read_pdf, only: str 
             written += 1
     # Index only current summaries. Drop the files of consultations that left the site, and of those
     # whose PDFs changed and were not read again (yet): what was corrected or withdrawn stays not served.
+    # Fedlex can answer with less than it holds: if many consultations seem to have left, keep them.
     index = {}
     names = {file_name(c): c for c in todo}
-    for path in sorted(OUT.glob("proj_*.json")):
+    files = sorted(OUT.glob("proj_*.json"))
+    gone = [p for p in files if p.name not in names]
+    keep_gone = len(gone) > max(5, len(files) // 10)
+    if keep_gone:
+        print(f"[statements] {len(gone)} summaries no longer wanted: kept, check the Fedlex answer", file=sys.stderr)
+    for path in files:
         cid = names.get(path.name)
+        if cid is None and keep_gone:
+            continue
         try:
             old = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
