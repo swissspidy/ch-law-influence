@@ -114,8 +114,8 @@ DOCUMENT = re.compile(r"\s+(?:0?\d\b.*|Brief|Begleitbrief|Begleitschreiben|FB|Fr
 
 
 def sender_base(name: str) -> str:
-    """A sender's name without the labels of one of its documents: "1a SGV" -> "SGV", "SGV Brief FR" -> "SGV"."""
-    base = re.sub(r"^\d+[a-z]\s+", "", name)
+    """A sender's name without the labels of one of its documents: "1a SGV" or "A4a SGV" -> "SGV", "SGV Brief FR" -> "SGV"."""
+    base = re.sub(r"^[A-Z]{0,2}\d+[a-z]\s+", "", name)  # "1a SGV", "A4a BPUK"
     while (shorter := DOCUMENT.sub("", base).strip()) and shorter != base:
         base = shorter
     return base or name

@@ -216,10 +216,10 @@ def test_summarize_leaves_out_waivers_and_non_answers():
 
 def test_summarize_counts_a_senders_documents_once_wherever_they_are():
     senders = [_sender(n, "Organisationen") for n in
-               ["1a SGV", "Kanton Bern", "1b SGV", "SSK Brief FR", "SSK", "2Beilage", "Foulards Violets", "Foulards Violets"]]
+               ["1a SGV", "Kanton Bern", "1b SGV", "A4a BPUK", "A4b BPUK", "SSK Brief FR", "SSK", "2Beilage", "Foulards Violets", "Foulards Violets"]]
     senders.append(_sender("Foulards Violets", "Weitere"))  # the same name in another category
     out = bs.summarize("proj/2025/1/cons_1", ["u"], senders, 20)
-    assert [s["name"] for s in out["senders"]] == ["SGV", "Kanton Bern", "SSK", "Foulards Violets"]
+    assert [s["name"] for s in out["senders"]] == ["SGV", "Kanton Bern", "BPUK", "SSK", "Foulards Violets"]
 
 
 def test_summarize_leaves_the_few_headings_out_of_a_checked_list():
