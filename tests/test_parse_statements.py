@@ -1,4 +1,6 @@
 import io
+import threading
+import time
 import sys
 from pathlib import Path
 
@@ -69,9 +71,107 @@ def test_senders_from_outline_skips_the_headings_some_letters_keep():
                (1, 3, "02 ZH"), (1, 4, "03 BE"), (2, 4, "Page 1"), (1, 5, "04 LU"),
                (1, 6, "05 VSKT"), (2, 6, "1 Allgemeine Bemerkungen"), (3, 7, "1.1 Geltungsbereich"),
                (1, 9, "06 ZG"), (1, 10, "07 FR")]
+    # the list of senders before the first one is no sender
     assert [(s["name"], s["first_page"], s["last_page"]) for s in ps.senders_from_outline(outline, 11)] == [
-        ("01 Auflistung der Stellungnahmen", 1, 2), ("02 ZH", 3, 3), ("03 BE", 4, 4), ("04 LU", 5, 5),
+        ("02 ZH", 3, 3), ("03 BE", 4, 4), ("04 LU", 5, 5),
         ("05 VSKT", 6, 8), ("06 ZG", 9, 9), ("07 FR", 10, 11)]
+
+
+def _senders(outline, n_pages=20):
+    return [(s["name"], s["category"], s["first_page"], s["last_page"])
+            for s in ps.senders_from_outline(outline, n_pages)]
+
+
+def test_bookmark_kind_tells_names_from_other_bookmarks():
+    kinds = {t: ps.bookmark_kind(t) for t in [
+        "Kanton Aargau", "02 ZH", "1. AG", "STN Kt. ZH", "Datenschutzguide.ch GmbH", "48Position_Genève",
+        "1 Kantone", "02_Politische Parteien", "STN Organisationen", "Organisationen (8)", "Weitere",
+        "4 Verzichte VNL Revision KESR", "Interessierte Kreise I", "A-B", "M-Q",
+        "1 Allgemeine Bemerkungen", "2.\u200bDetaillierte Bemerkungen zu den Änderungen", "Art. 7", "Gesamtwürdigung",
+        "Page 2", "Page 1", "Stellungnahme von", "img465", "a.pdf", "Mesdames, Messieurs,", "An:",
+        "01 Auflistung der Stellungnahmen", "Inhaltsverzeichnis", "Kontaktangaben zur Stellungnahme"]}
+    assert kinds == {
+        "Kanton Aargau": "sender", "02 ZH": "sender", "1. AG": "sender", "STN Kt. ZH": "sender",
+        "Datenschutzguide.ch GmbH": "sender", "48Position_Genève": "sender",
+        "1 Kantone": "category", "02_Politische Parteien": "category", "STN Organisationen": "category",
+        "Organisationen (8)": "category", "Weitere": "category", "4 Verzichte VNL Revision KESR": "category",
+        "Interessierte Kreise I": "category", "A-B": "range", "M-Q": "range",
+        "1 Allgemeine Bemerkungen": "heading", "2.\u200bDetaillierte Bemerkungen zu den Änderungen": "heading",
+        "Art. 7": "heading", "Gesamtwürdigung": "heading", "Page 2": "page",
+        "Page 1": "generic", "Stellungnahme von": "generic", "img465": "generic", "a.pdf": "generic",
+        "Mesdames, Messieurs,": "generic", "An:": "generic",
+        "01 Auflistung der Stellungnahmen": "front", "Inhaltsverzeichnis": "front",
+        "Kontaktangaben zur Stellungnahme": "section"}
+
+
+def test_senders_from_outline_keeps_category_leaves_unnamed():
+    # a bundle whose only bookmarks are its categories: each one's pages, without a name
+    outline = [(0, 1, "1 Kantone"), (0, 27, "2 Parteien"), (0, 40, "3 Verbände"), (0, 48, "4 Wirtschaft")]
+    assert _senders(outline, 60) == [(None, "1 Kantone", 1, 26), (None, "2 Parteien", 27, 39),
+                                     (None, "3 Verbände", 40, 47), (None, "4 Wirtschaft", 48, 60)]
+    # a range of senders' names is no category either
+    assert _senders([(0, 1, "A-B")], 9) == [(None, None, 1, 9)]
+
+
+def test_senders_from_outline_reads_each_category_at_its_own_depth():
+    # cantons as top-level leaves, the organisations one level down under their category
+    outline = [(0, 1, "ZH"), (0, 3, "BE"), (0, 5, "LU"), (0, 7, "STN Organisationen"),
+               (1, 7, "chemsuisse"), (1, 9, "SVP"), (1, 11, "SP")]
+    assert _senders(outline, 12) == [("ZH", None, 1, 2), ("BE", None, 3, 4), ("LU", None, 5, 6),
+                                     ("chemsuisse", "STN Organisationen", 7, 8),
+                                     ("SVP", "STN Organisationen", 9, 10), ("SP", "STN Organisationen", 11, 12)]
+    # senders filed one level too deep, under the last sender: their titles read like their siblings'
+    outline = [(0, 1, "STN Kt. AG"), (0, 3, "STN Kt. BE"), (0, 5, "STN Kt. ZH"),
+               (1, 6, "STN AFG"), (1, 8, "STN HEV Schweiz"), (1, 10, "STN KKJPD")]
+    assert [s[0] for s in _senders(outline, 12)] == [
+        "STN Kt. AG", "STN Kt. BE", "STN Kt. ZH", "STN AFG", "STN HEV Schweiz", "STN KKJPD"]
+    # the headings a letter keeps below its sender stay part of it
+    outline = [(0, 1, "STN Kt. AG"), (0, 3, "STN Kt. BE"), (0, 5, "STN Kt. ZH"),
+               (1, 6, "Datenschutz"), (1, 8, "Fazit"), (1, 10, "STN Kt. ZH Beilage")]
+    assert [s[0] for s in _senders(outline, 12)] == ["STN Kt. AG", "STN Kt. BE", "STN Kt. ZH"]
+
+
+def test_senders_from_outline_folds_letter_headings_into_their_sender():
+    outline = [(0, 1, "Kanton Bern"), (0, 2, "1. Allgemeine Bemerkungen"), (0, 3, "Art. 7"),
+               (0, 5, "Kanton Zug"), (0, 6, "Gesamtwürdigung"), (0, 7, "Kanton Uri")]
+    assert _senders(outline, 8) == [("Kanton Bern", None, 1, 4), ("Kanton Zug", None, 5, 6),
+                                    ("Kanton Uri", None, 7, 8)]
+    # a letter's first page bookmark starts a document whose sender it does not name; its later
+    # pages add to it
+    outline = [(0, 1, "Page 1"), (0, 2, "Page 2"), (0, 3, "Page 1"), (0, 5, "Kanton Uri")]
+    assert _senders(outline, 6) == [(None, None, 1, 2), (None, None, 3, 4), ("Kanton Uri", None, 5, 6)]
+    # where the bookmarks are mostly the letters' own, none of them is taken for a name
+    outline = [(0, 1, "Page 1"), (0, 2, "Page 2"), (0, 3, "Page 3"), (0, 4, "Familie"),
+               (0, 5, "Datenschutz"), (0, 6, "Tonaufnahme")]
+    assert _senders(outline, 7) == [(None, None, 1, 3), (None, None, 4, 5), (None, None, 6, 7)]
+    # a heading every letter repeats names none of them
+    outline = [(0, 1, "Weinverordnung"), (0, 3, "BE"), (0, 4, "Weinverordnung"), (0, 6, "Weinverordnung")]
+    assert _senders(outline, 7) == [(None, None, 1, 2), ("BE", None, 3, 3), (None, None, 4, 5), (None, None, 6, 7)]
+
+
+def test_senders_from_outline_keeps_enclosures_with_their_sender():
+    outline = [(0, 1, "Kanton GE"), (0, 3, "Kanton GE Annexe"), (0, 4, "Kanton NE Fragebogen"),
+               (0, 6, "1AG_Vernehmlassung des Regierungsrats des Kantons Aarau"),
+               (0, 7, "2AG_Beilage zur Vernehmlassung des Regierungsrats des Kantons Aargau"),
+               (0, 9, "Huawei AG"), (0, 10, "Huawei AG"),
+               (0, 11, "Conseil d'Etat de Genève Begleitschreiben"), (0, 12, "Conseil d'Etat de Genève Stellungnahme"),
+               (0, 13, "Conseil d'Etat vaudois Stellungnahme"), (0, 14, "Kanton Basel-Stadt Fragebogen"),
+               (0, 15, "Kanton Basel-Landschaft Brief")]
+    assert [(s[0], s[2], s[3]) for s in _senders(outline, 16)] == [
+        ("Kanton GE", 1, 3), ("Kanton NE Fragebogen", 4, 5),
+        ("1AG_Vernehmlassung des Regierungsrats des Kantons Aarau", 6, 8), ("Huawei AG", 9, 10),
+        ("Conseil d'Etat de Genève Begleitschreiben", 11, 12), ("Conseil d'Etat vaudois Stellungnahme", 13, 13),
+        ("Kanton Basel-Stadt Fragebogen", 14, 14), ("Kanton Basel-Landschaft Brief", 15, 16)]
+
+
+def test_senders_from_outline_marks_waivers():
+    outline = [(0, 1, "1 Kantone"), (1, 1, "Kt. AG"), (0, 3, "4 Verzichte VNL Revision KESR"),
+               (1, 3, "Verzicht auf STN AGV 05.04.2023"), (1, 4, "Verzicht (1)")]
+    assert ps.senders_from_outline(outline, 5) == [
+        {"name": "Kt. AG", "category": "1 Kantone", "first_page": 1, "last_page": 2},
+        {"name": "Verzicht auf STN AGV 05.04.2023", "category": "4 Verzichte VNL Revision KESR", "first_page": 3,
+         "waiver": True, "last_page": 3},
+        {"name": None, "category": "4 Verzichte VNL Revision KESR", "first_page": 4, "waiver": True, "last_page": 5}]
 
 
 def test_parse_statement_reads_overall_and_article_answers():
@@ -147,6 +247,34 @@ def test_download_resumes_a_cut_off_transfer(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [tmp_path / "s.pdf"]
 
 
+def test_download_keeps_the_old_validator_while_the_old_bytes_stay(tmp_path, monkeypatch):
+    old, new = b"%PDF-1.4\n" + b"o" * 5000 + b"\n%%EOF\n", b"%PDF-1.4\n" + b"n" * 6000 + b"\n%%EOF\n"
+    seen = []
+
+    def urlopen(req, timeout):
+        seen.append(req.get_header("If-range"))
+        if len(seen) == 1:  # the old file, cut off
+            return _Resp(old[:3000], 200, {"Content-Length": str(len(old)), "Last-Modified": LM})
+        # the file was replaced: every request gets the new one whole, whatever range it asks for
+        return _Resp(new, 200, {"Content-Length": str(len(new)), "ETag": '"new"'})
+
+    real_staged, opens = ps._staged, []
+
+    def staged(tmp, mode):
+        if mode == "wb":
+            opens.append(tmp)
+            if len(opens) == 2:  # replacing the old bytes fails once, leaving them in place
+                raise OSError("no space left on device")
+        return real_staged(tmp, mode)
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps, "_staged", staged)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
+    assert (tmp_path / "s.pdf").read_bytes() == new
+    assert seen == [None, LM, LM]  # the old bytes are never resumed under the new file's validator
+
+
 def test_download_gives_up_when_no_retry_gets_further(tmp_path, monkeypatch):
     def urlopen(req, timeout):
         return _Resp(b"%PDF-1.4\n", 200, {"Content-Length": "999"})
@@ -204,6 +332,113 @@ def test_download_gives_up_on_a_server_that_ignores_ranges_and_never_gets_furthe
     monkeypatch.setattr(ps.time, "sleep", lambda s: None)
     with pytest.raises(OSError):
         ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
+
+
+def test_download_starts_no_retry_after_its_deadline(tmp_path, monkeypatch):
+    calls = []
+
+    def urlopen(req, timeout):
+        calls.append(1)
+        return _Resp(b"%PDF-1.4\n" + b"x" * 100, 200, {"Content-Length": "5000"})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ps.time, "monotonic", lambda: 1000.0)
+    with pytest.raises(OSError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=1003.0)
+    assert len(calls) == 2  # the first attempt got somewhere; the next retry would wait past the deadline
+
+
+def test_download_stops_a_transfer_that_runs_past_its_deadline(tmp_path, monkeypatch):
+    clock = iter(range(1000, 2000, 10))
+
+    def urlopen(req, timeout):  # a slow server that keeps sending
+        return _Resp(b"%PDF-1.4\n" + b"x" * (5 << 20), 200, {"Content-Length": str((5 << 20) + 9)})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ps.time, "monotonic", lambda: next(clock))
+    with pytest.raises(TimeoutError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=1015)
+
+
+def test_download_stops_a_trickling_transfer_and_bounds_each_wait(tmp_path, monkeypatch):
+    now = [1000.0]
+    waits = []
+
+    class Trickle(_Resp):
+        def read1(self, n=-1):  # a server that sends a few bytes every 20 seconds
+            now[0] += 20
+            return super().read1(min(n, 8))
+
+    def urlopen(req, timeout):
+        waits.append(timeout)
+        return Trickle(b"%PDF-1.4\n" + b"x" * 10000, 200, {"Content-Length": "10009"})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ps.time, "monotonic", lambda: now[0])
+    with pytest.raises(TimeoutError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=1100)
+    assert now[0] <= 1120 and waits[0] == 100  # stopped within one read; no wait past the deadline
+    assert not list(tmp_path.iterdir())  # the staging file is gone
+
+
+def test_download_gives_up_on_a_server_that_never_answers(tmp_path, monkeypatch):
+    release = threading.Event()
+
+    def urlopen(req, timeout):  # headers that never finish arriving
+        release.wait(10)
+        raise OSError("closed")
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=start + 0.3)
+    assert time.monotonic() - start < 2
+    release.set()
+    assert not list(tmp_path.iterdir())  # the staging file is gone
+
+
+def test_download_leaves_no_file_when_an_answer_comes_after_the_deadline(tmp_path, monkeypatch):
+    release = threading.Event()
+
+    def urlopen(req, timeout):  # answers, but only once the caller has given up
+        release.wait(10)
+        return _Resp(b"%PDF-1.4\n" + b"x" * 1000 + b"\n%%EOF\n", 200, {"Content-Length": "1016"})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    with pytest.raises(TimeoutError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=time.monotonic() + 0.2)
+    release.set()
+    for t in threading.enumerate():
+        if t is not threading.current_thread() and t.daemon:
+            t.join(5)
+    assert not list(tmp_path.iterdir())
+
+
+def test_download_gives_up_on_a_body_read_that_stalls_near_the_deadline(tmp_path, monkeypatch):
+    release = threading.Event()
+
+    class Stall(_Resp):
+        def read1(self, n=-1):  # the first bytes come at once, then the server goes quiet
+            if self.tell():
+                release.wait(10)
+            return super().read1(min(n, 100))
+
+    def urlopen(req, timeout):
+        return Stall(b"%PDF-1.4\n" + b"x" * 1000 + b"\n%%EOF\n", 200, {"Content-Length": "1016"})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=start + 0.3)
+    assert time.monotonic() - start < 2  # not the 10 s the read would have blocked
+    release.set()
+    for t in threading.enumerate():
+        if t is not threading.current_thread() and t.daemon:
+            t.join(5)
+    assert not list(tmp_path.iterdir())
 
 
 def test_download_stops_after_a_bounded_number_of_attempts(tmp_path, monkeypatch):
@@ -269,6 +504,19 @@ Anhang: Lt CE VD - DFI
     assert [(a["title"], a["stance"]) for a in act["articles"]] == [
         ("Art. 3 Mindestanzahl Arzneimittelpackungen und standardisierte Tagesdosen von Arzneimitteln", "Enthaltung")]
     assert st["attachments"] == ["Lt CE VD - DFI"]
+
+
+def test_parse_statement_keeps_two_unnumbered_acts_apart():
+    page = """Rückmeldung zu: Verordnung über das Inverkehrbringen von Holz
+Generelle Stellungnahme
+Rückmeldung zur Gesamtvorlage Eher Zustimmung
+Rückmeldung zu: Erläuternder Bericht zur Eröffnung des Vernehmlassungsverfahrens
+Generelle Stellungnahme
+Rückmeldung zur Gesamtvorlage Keine Rückmeldung
+"""
+    acts = ps.parse_statement([page])["acts"]
+    assert {n: (a["title"][:20], a["overall"]) for n, a in acts.items()} == {
+        "1": ("Verordnung über das ", "Eher Zustimmung"), "2": ("Erläuternder Bericht", "Keine Rückmeldung")}
 
 
 def test_parse_statement_reads_the_2024_labels():
@@ -364,11 +612,40 @@ def test_find_senders_splits_bookmarks_at_contact_pages():
     outline = [(0, 1, "1. Kantone"), (1, 1, "LU"), (1, 4, "OW"), (0, 6, "09 Energie")]
     assert ps.find_senders(outline, pages)[-1] == {
         "name": "Swissgrid AG", "category": "09 Energie", "first_page": 6, "last_page": 7}
-    # one sender bookmark that merely reads like a section title keeps the others' names
+    # a sender bookmark that merely reads like a section title keeps its pages and the others' names
     outline = [(0, 1, "1. Kantone"), (1, 1, "LU"), (1, 3, "Kontaktangaben zur Stellungnahme (Brief)"), (1, 5, "OW")]
-    assert [s["name"] for s in ps.find_senders(outline, ["", "", "", "", "", ""])] == ["LU", "OW"]
+    assert [(s["name"], s["first_page"], s["last_page"]) for s in ps.find_senders(outline, [""] * 6)] == [
+        ("LU", 1, 2), ("Kontaktangaben zur Stellungnahme (Brief)", 3, 4), ("OW", 5, 6)]
     # the contact lines quoted inside a letter start no submission
     quoted = "Brief\nB. " + CONTACT_2026.split("\n", 1)[1]
     assert [s["name"] for s in ps.find_senders([(0, 1, "1. Kantone"), (1, 1, "LU")], ["Brief", quoted])] == ["LU"]
     assert ps.find_senders([], ["", CONTACT_2026]) == [
         {"name": "Swissgrid AG", "category": None, "first_page": 2, "last_page": 2}]
+
+
+ANSWER_FORM = """Bundesamt für Lebensmittelsicherheit und Veterinärwesen BLV
+Vernehmlassung zur Totalrevision der Pflanzenschutzmittelverordnung
+Stellungnahme von
+Name / Firma / Organisation / Amt / Kanton: Standeskommission des
+Kantons Appenzell I.Rh.
+Abkürzung: Kt. AI
+Adresse: Marktgasse 2, 9050 Appenzell
+"""
+
+
+def test_find_senders_reads_the_answer_form():
+    blank = ANSWER_FORM.replace("Standeskommission des\nKantons Appenzell I.Rh.", "")
+    pages = ["Brief", ANSWER_FORM, "", ANSWER_FORM.replace("Standeskommission des\nKantons", "Bauernverband"), blank]
+    # without bookmarks, and in the pages of a bookmark that names no sender
+    for outline in ([], [(0, 1, "Stellungnahme von")]):
+        assert [(s["name"], s["first_page"], s["last_page"]) for s in ps.find_senders(outline, pages)][-3:] == [
+            ("Standeskommission des Kantons Appenzell I.Rh.", 2, 3), ("Bauernverband Appenzell I.Rh.", 4, 4),
+            (None, 5, 5)]
+    # in a bookmarked sender's pages it is that sender's form; on its first page it names nobody new
+    assert [(s["name"], s["first_page"]) for s in ps.find_senders([(0, 1, "Kanton AI"), (0, 4, "SBV")], pages)] == [
+        ("Kanton AI", 1), ("SBV", 4)]
+
+
+def test_find_senders_names_no_sender_for_an_empty_contact_field():
+    assert ps.find_senders([], [CONTACT_2026.replace("Swissgrid AG", "--")]) == [
+        {"name": None, "category": None, "first_page": 1, "last_page": 1}]

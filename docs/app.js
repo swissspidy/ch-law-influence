@@ -254,6 +254,79 @@
     return box;
   };
 
+  // ------------------------------------------------------------ consultation statements
+  // Summaries of who sent a statement and, for the online form, how they answered (docs/data/statements,
+  // see tools/build_statements.py). The index is asked for once a law page lists consultations, and a
+  // summary only when its consultation is opened.
+  let statementsIndex = null;
+  const getStatementsIndex = () => statementsIndex ||= getJson('statements/index.json')
+    .then(d => d.consultations).catch(() => ({}));  // without the index, the consultations show as before
+  const stanceClass = (s) => /^(eher )?(zustimmung|ja\b)/i.test(s) ? 'v-yes' : /^(eher )?(ablehnung|nein\b)/i.test(s) ? 'v-no' : null;
+  const stanceList = (counts) => Object.entries(counts).flatMap(([s, n], i) =>
+    [i ? ' · ' : '', el('span', { class: stanceClass(s), text: s }), ` ${n.toLocaleString('de-CH')}`]);
+  const statementsView = (st) => {
+    const out = [];
+    const acts = Object.entries(st.acts);
+    for (const [n, a] of acts) {
+      const total = Object.values(a.overall).reduce((x, y) => x + y, 0);
+      const name = a.title || (acts.length > 1 ? `Act ${n}` : 'The draft');
+      out.push(el('h4', { text: name }));
+      if (total) out.push(table(['Overall stance', 'Senders'],
+        Object.entries(a.overall).map(([s, k]) => tr(el('span', { class: stanceClass(s), text: s }), barCell(k / total, k.toLocaleString('de-CH'))))));
+      if (a.articles.length) out.push(more(a.articles, 8, (art) => tr(art.title, el('span', {}, stanceList(art.stances))),
+        (rows) => table(['Article or question', 'Answers'], rows)));
+    }
+    const groups = new Map();
+    for (const s of st.senders) {
+      const k = s.category || 'Not grouped in the PDF';
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(s);
+    }
+    const stanceOf = (s) => {
+      const o = Object.entries(s.overall || {});
+      return o.flatMap(([n, v], i) => [i ? '; ' : ' — ', acts.length > 1 ? `act ${n}: ` : '', el('span', { class: stanceClass(v), text: v })]);
+    };
+    const pdfs = st.sources.flatMap((u, i) => [i ? ', ' : '', el('a', { href: u, text: st.sources.length > 1 ? `PDF ${i + 1}` : 'the statements PDF' })]);
+    if (!st.senders_checked) {
+      out.push(el('p', { class: 'muted' }, 'The bookmarks of this bundle do not reliably name its senders, so letters are not listed here; see ', ...pdfs, '.'));
+      if (!st.senders.length) {
+        out.push(el('p', { class: 'muted', text: `Read from the statements PDF (${plural(st.pages, 'page')}).` }));
+        return out;
+      }
+    }
+    out.push(el('h4', { text: st.senders_checked ? 'Who sent a statement' : 'Who answered through the online form' }),
+      ...[...groups].map(([cat, xs]) => {
+        const named = xs.filter(s => s.name), unnamed = xs.length - named.length;
+        return el('details', { class: 'group' }, el('summary', { text: `${cat} (${xs.length})` }),
+          el('div', {}, more(named, 25, (s) => el('li', {}, s.name, stanceOf(s))),
+            unnamed ? el('p', { class: 'muted', text: `${plural(unnamed, 'document')} without a sender's name.` }) : null));
+      }),
+      el('p', { class: 'muted' }, `Read from `, ...pdfs, ` (${plural(st.pages, 'page')}): senders as its bookmarks or the online form name them. Letters are not read for a stance; statements sent as scans are counted, not read.`));
+    return out;
+  };
+  const statementsBox = (cid) => {
+    const box = el('div');
+    getStatementsIndex().then((ix) => {
+      const e = ix[cid];
+      if (!e) return;
+      const body = el('div', {}, el('p', { class: 'muted', text: 'Loading the statements…' }));
+      const d = el('details', { class: 'statements' },
+        el('summary', { text: e.senders == null
+          ? `Statements: ${e.form ? `${e.form.toLocaleString('de-CH')} through the online form; letters not listed` : 'online-form answers'}`
+          : `Statements: ${plural(e.senders, 'sender')}${e.form ? `, ${e.form.toLocaleString('de-CH')} through the online form` : ''}` }), body);
+      let asked = false;
+      d.addEventListener('toggle', () => {
+        if (!d.open || asked) return;
+        asked = true;
+        getJson(`statements/${cid.replaceAll('/', '_')}.json`)
+          .then((st) => body.replaceChildren(...statementsView(st)))
+          .catch((err) => { asked = false; body.replaceChildren(el('p', { class: 'muted', text: `Could not load the statements (${err.message}).` })); });
+      });
+      box.replaceChildren(d);
+    });
+    return box;
+  };
+
   // Members of the committees, how many hold a paid mandate in a sector the committee oversees.
   const commStats = (n) => {
     const c = C[n];
@@ -483,11 +556,12 @@
         .sort((x, y) => (y.start || '').localeCompare(x.start || ''));
       const DOCS = [['addressees', 'who was invited'], ['submissions', 'submissions'], ['result', 'result report (lists who answered)']];
       return [
-        el('p', { class: 'muted', text: 'Before a change goes to parliament, the government or a committee asks cantons, parties and interest groups for their views (Vernehmlassung). Who was invited and who answered is in each consultation\'s documents (PDF).' }),
+        el('p', { class: 'muted', text: 'Before a change goes to parliament, the government or a committee asks cantons, parties and interest groups for their views (Vernehmlassung). Who was invited and who answered is in each consultation\'s documents (PDF). For consultations since 2021, the statements are summarised here where their PDF could be read.' }),
         more(cons, 6, (c) => el('li', {},
           c.url ? el('a', { href: c.url, text: c.title || c.id }) : el('span', { text: c.title || c.id }),
           el('div', { class: 'muted' }, c.start ? `${c.start} – ${c.end || '?'}` : 'announced, not opened', c.by ? ` · ${c.by}` : '',
-            ...DOCS.filter(([k]) => c.docs?.[k] && webUrl(c.docs[k])).flatMap(([k, label]) => [' · ', el('a', { href: webUrl(c.docs[k]), text: label })]))))];
+            ...DOCS.filter(([k]) => c.docs?.[k] && webUrl(c.docs[k])).flatMap(([k, label]) => [' · ', el('a', { href: webUrl(c.docs[k]), text: label })])),
+          statementsBox(c.id)))];
     }));
     for (const ac of comms) {
       const n = ac.number, c = C[n];
