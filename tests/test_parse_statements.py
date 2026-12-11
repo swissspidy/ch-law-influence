@@ -234,6 +234,21 @@ def test_download_gives_up_on_a_server_that_ignores_ranges_and_never_gets_furthe
         ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
 
 
+def test_download_starts_no_retry_after_its_deadline(tmp_path, monkeypatch):
+    calls = []
+
+    def urlopen(req, timeout):
+        calls.append(1)
+        return _Resp(b"%PDF-1.4\n" + b"x" * 100, 200, {"Content-Length": "5000"})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ps.time, "monotonic", lambda: 1000.0)
+    with pytest.raises(OSError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=1003.0)
+    assert len(calls) == 2  # the first attempt got somewhere; the next retry would wait past the deadline
+
+
 def test_download_stops_after_a_bounded_number_of_attempts(tmp_path, monkeypatch):
     sizes = iter(range(100, 100000, 100))  # every attempt gets a little further, none completes
     calls = []

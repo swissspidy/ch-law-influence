@@ -3,24 +3,28 @@ name: Statements
 # Summarise the statements of new or changed consultations (tools/build_statements.py). The PDFs are
 # large (up to 500 MB each), so each run reads what fits in its time budget and commits that; the next
 # run carries on. Runs the day after the weekly data refresh, whose consultation list it follows.
+# The PDFs come from outside, so the job that reads them can only read the repository; a separate
+# job, which runs none of their content, commits what it produced.
 on:
   schedule:
     - cron: "41 5 * * 3"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: refresh  # shares the data refresh's group, so the two never push at once
   cancel-in-progress: false
 
 jobs:
-  statements:
+  summarise:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 180  # the budget (120) plus half an hour for a file already started, then the tests
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.15"
@@ -30,6 +34,25 @@ jobs:
         run: python tools/build_statements.py --budget-minutes 120
       - name: Test
         run: python -m pip install pytest && python -m pytest -q tests
+      - uses: actions/upload-artifact@v7
+        with:
+          name: statements
+          path: docs/data/statements
+          retention-days: 3
+
+  publish:
+    needs: summarise
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Replace the summaries with the new ones
+        run: rm -rf docs/data/statements && mkdir -p docs/data/statements
+      - uses: actions/download-artifact@v8
+        with:
+          name: statements
+          path: docs/data/statements
       - name: Commit if changed
         run: |
           git add -A docs/data/statements

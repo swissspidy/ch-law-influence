@@ -64,7 +64,7 @@ def test_build_skips_current_summaries_prunes_and_indexes(tmp_path, monkeypatch)
     (tmp_path / "proj_2020_9_cons_1.json").write_text("{}")  # no longer on the site
     reads = []
 
-    def read(cid, url, work):
+    def read(cid, url, work, deadline):
         reads.append(url)
         if url == "bad":
             raise OSError("cut off")
@@ -87,13 +87,89 @@ def test_build_skips_current_summaries_prunes_and_indexes(tmp_path, monkeypatch)
     bs.build(todo, 3600, read=read)
     assert reads == ["c2", "bad"]
 
-    # --only builds one consultation and keeps the others
+    # --only builds one consultation and keeps the others, but not one whose PDFs changed: what was
+    # corrected or withdrawn is not served until it is read again
     reads.clear()
     todo["proj/2025/2/cons_1"] = ["a", "b2"]
     bs.build(todo, 3600, read=read, only="proj/2025/1/cons_1")
     assert reads == []
-    assert (tmp_path / "proj_2025_2_cons_1.json").exists()
-    assert "proj/2025/2/cons_1" not in json.loads((tmp_path / "index.json").read_text())["consultations"]
+    assert (tmp_path / "proj_2025_1_cons_1.json").exists()
+    assert not (tmp_path / "proj_2025_2_cons_1.json").exists()
+    assert list(json.loads((tmp_path / "index.json").read_text())["consultations"]) == ["proj/2025/1/cons_1"]
+
+
+def test_build_gives_each_read_a_deadline(tmp_path, monkeypatch):
+    monkeypatch.setattr(bs, "OUT", tmp_path)
+    monkeypatch.setattr(bs.time, "monotonic", lambda: 100.0)
+    seen = []
+    bs.build({"proj/2025/1/cons_1": ["a"]}, 60, read=lambda c, u, w, d: seen.append(d) or ([], 1), grace_s=30)
+    assert seen == [190.0]
+
+
+def test_main_keeps_the_summaries_when_fedlex_answers_with_almost_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(bs, "OUT", tmp_path)
+    for n in range(4):
+        (tmp_path / f"proj_2025_{n}_cons_1.json").write_text("{}")
+    details = tmp_path / "details.json"
+    details.write_text(json.dumps({"consultations": {"proj/2025/1/cons_1": {"start": "2025-01-01"}}}))
+    monkeypatch.setattr(bs, "DETAILS", details)
+    monkeypatch.setattr(bs, "statements_urls", lambda: {"proj/2025/1/cons_1": ["a"]})
+    monkeypatch.setattr(sys, "argv", ["build_statements.py"])
+    with pytest.raises(SystemExit, match="keeping them all"):
+        bs.main()
+    assert len(list(tmp_path.glob("proj_*.json"))) == 4
+
+
+@pytest.mark.parametrize("raw, stance", [
+    ("Zustimmung", "Zustimmung"), ("Rückmeldung eingeben", None), ("(Dropdown auswählen)", None),
+    ("(Dropdown auswählen) Zustimmung", "Zustimmung"), ("x" * 61, None), (None, None),
+])
+def test_clean_stance(raw, stance):
+    assert bs.clean_stance(raw) == stance
+
+
+def test_summarize_drops_form_prompts_long_titles_annexes_and_refusals():
+    senders = [
+        _sender("Kanton Genf", "Kantone", "Rückmeldung eingeben", [("A" * 300, "Zustimmung"), ("Art. 2", "Rückmeldung eingeben")]),
+        _sender("Kanton GE Annexe", "Kantone"),
+        _sender("Kt. ZG Verzicht auf STN", "Kantone"),
+        _sender("Kanton Uri", "Kantone"),
+        _sender("Inhaltsverzeichnis", None),
+        _sender("Kanton Uri", "Kantone"),  # its second document
+    ]
+    out = bs.summarize("proj/2025/1/cons_1", ["u"], senders, 12)
+    assert out["acts"]["1"]["overall"] == {}
+    assert out["acts"]["1"]["articles"] == [{"title": "A" * 199 + "…", "stances": {"Zustimmung": 1}}]
+    assert [s["name"] for s in out["senders"]] == ["Kanton Genf", "Kanton Uri"]
+    assert out["senders_checked"]
+
+
+@pytest.mark.parametrize("names, pages, ok", [
+    (["Kanton Bern", "Kanton Uri", "SVP"], 30, True),
+    (["Kantone", "Parteien", "Verbände"], 30, False),  # group headings
+    (["STN Organisationen", "Kanton Bern", "Kanton Uri"], 30, False),
+    (["A-B", "C-L", "M-Q", "R-Z"] + [f"Firma {n}" for n in range(30)], 300, False),  # 4 of 34: over a tenth
+    (["Kanton Bern", "1. Grundsätzliche Bemerkungen", "Art. 7"] + [f"Firma {n}" for n in range(5)], 40, False),
+    ([f"Firma {n}" for n in range(9)] + ["Datenschutz"], 40, True),  # one in ten is let through
+    (["Kanton Bern", "Allgemein", "Allgemein", "Allgemein", "Kanton Uri"] + [f"F{n}" for n in range(30)], 40, False),
+    (["Stellungnahme von"], 1944, False),  # 1,944 pages for one sender
+    (["Kanton Bern", "Kanton Uri"], 95, False),  # rather two groups: 47 pages a sender
+    (["Kanton Bern", None, None, None], 20, False),  # mostly unnamed
+    ([], 100, False),
+])
+def test_senders_checked(names, pages, ok):
+    assert bs.senders_checked([{"name": n, "category": None} for n in names], pages) is ok
+
+
+def test_an_unchecked_list_keeps_only_the_form_submissions():
+    senders = [_sender("Kantone", None), _sender("Parteien", None),
+               _sender(None, None), _sender("Swissgrid AG", None, "Zustimmung")]
+    out = bs.summarize("proj/2025/1/cons_1", ["u"], senders, 40)
+    assert not out["senders_checked"]
+    assert out["senders"] == [{"name": "Swissgrid AG", "category": None, "overall": {"1": "Zustimmung"}}]
+    assert bs.index_entry(out) == {"senders": None, "form": 1}
+    nothing = bs.summarize("proj/2025/1/cons_1", ["u"], [_sender("Kantone", None)], 40)
+    assert bs.index_entry(nothing) is None  # nothing to show: not listed
 
 
 def test_build_stops_starting_consultations_after_the_budget(tmp_path, monkeypatch):

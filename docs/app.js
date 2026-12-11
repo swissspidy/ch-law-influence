@@ -286,14 +286,22 @@
       const o = Object.entries(s.overall || {});
       return o.flatMap(([n, v], i) => [i ? '; ' : ' — ', acts.length > 1 ? `act ${n}: ` : '', el('span', { class: stanceClass(v), text: v })]);
     };
-    out.push(el('h4', { text: 'Who sent a statement' }),
+    const pdfs = st.sources.flatMap((u, i) => [i ? ', ' : '', el('a', { href: u, text: st.sources.length > 1 ? `PDF ${i + 1}` : 'the statements PDF' })]);
+    if (!st.senders_checked) {
+      out.push(el('p', { class: 'muted' }, 'The bookmarks of this bundle do not reliably name its senders, so letters are not listed here; see ', ...pdfs, '.'));
+      if (!st.senders.length) {
+        out.push(el('p', { class: 'muted', text: `Read from the statements PDF (${plural(st.pages, 'page')}).` }));
+        return out;
+      }
+    }
+    out.push(el('h4', { text: st.senders_checked ? 'Who sent a statement' : 'Who answered through the online form' }),
       ...[...groups].map(([cat, xs]) => {
         const named = xs.filter(s => s.name), unnamed = xs.length - named.length;
         return el('details', { class: 'group' }, el('summary', { text: `${cat} (${xs.length})` }),
           el('div', {}, more(named, 25, (s) => el('li', {}, s.name, stanceOf(s))),
             unnamed ? el('p', { class: 'muted', text: `${plural(unnamed, 'document')} without a sender's name.` }) : null));
       }),
-      el('p', { class: 'muted', text: `Read from the statements PDF (${plural(st.pages, 'page')}): senders as its bookmarks or the online form name them. Letters are not read for a stance; statements sent as scans are counted, not read.` }));
+      el('p', { class: 'muted' }, `Read from `, ...pdfs, ` (${plural(st.pages, 'page')}): senders as its bookmarks or the online form name them. Letters are not read for a stance; statements sent as scans are counted, not read.`));
     return out;
   };
   const statementsBox = (cid) => {
@@ -303,7 +311,9 @@
       if (!e) return;
       const body = el('div', {}, el('p', { class: 'muted', text: 'Loading the statements…' }));
       const d = el('details', { class: 'statements' },
-        el('summary', { text: `Statements: ${plural(e.senders, 'sender')}${e.form ? `, ${e.form.toLocaleString('de-CH')} through the online form` : ''}` }), body);
+        el('summary', { text: e.senders == null
+          ? `Statements: ${e.form ? `${e.form.toLocaleString('de-CH')} through the online form; letters not listed` : 'online-form answers'}`
+          : `Statements: ${plural(e.senders, 'sender')}${e.form ? `, ${e.form.toLocaleString('de-CH')} through the online form` : ''}` }), body);
       let asked = false;
       d.addEventListener('toggle', () => {
         if (!d.open || asked) return;

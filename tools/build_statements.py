@@ -27,7 +27,7 @@ import fetch_influence as fi  # noqa: E402
 import parse_statements as ps  # noqa: E402
 
 SINCE = "2021-01-01"  # older bundles rarely have bookmarks that name the senders
-VERSION = 1  # bump when the summary layout or the parser changes, to rebuild every summary
+VERSION = 2  # bump when the summary layout or the parser changes, to rebuild every summary
 OUT = fi.ROOT / "docs/data/statements"
 DETAILS = fi.ROOT / "docs/data/influence-details.json"
 
@@ -82,44 +82,99 @@ def clean_category(cat: str | None) -> str | None:
     return s.strip() or None
 
 
+def clean_stance(stance: str | None) -> str | None:
+    """A form's answer, or None for a field left as the form's prompt ("Rückmeldung eingeben") or
+    text that is no answer at all."""
+    s = re.sub(r"^\(Dropdown auswählen\)\s*", "", stance or "").strip()
+    return None if not s or s == "Rückmeldung eingeben" or len(s) > 60 else s
+
+
+def clean_title(title: str | None, limit: int = 200) -> str | None:
+    """An act's or article's title, cut short where the parser ran on into the text that follows."""
+    if not title or len(title) <= limit:
+        return title
+    return title[:limit - 1].rstrip() + "…"
+
+
+# Bookmarks that are part of another sender's statement, or no statement: "Kanton GE Annexe", "Kt. ZG Verzicht auf STN"
+NOT_A_SENDER = re.compile(r"\b(?:Annexe?s?|Anh[aä]nge?|Beilagen?)\b|\bVerzicht auf (?:STN|Stellungnahme)", re.I)
+# Bookmarks of a bundle's own pages: its contents, cover, list of senders
+OWN_PAGES = re.compile(r"^(?:Inhalt.*|Deckblatt|Titelblatt|Übersicht.*|Auflistung.*|Verzeichnis.*|Liste\b.*"
+                       r"|(?:Vernehmlassungs)?[Tt]eilnehmende.*|Teilnehmer.*|Zusammenstellung.*|\d+)$", re.I)
+# Bookmarks that head a group or a section rather than name a sender
+HEADING = re.compile(r"""^(?:(?:STN|Stellungnahmen?)\s+)?(?:
+    (?:der\s+)?(?:Kantone?|(?:politische\s+)?Parteien|(?:Dach)?verbände|Organisationen|Weitere\b.*|Übrige\b.*
+     |Interessierte\s+Kreise.*|Gesamtschweizerische\b.*|In\s+der\s+Bundesversammlung\b.*|Privatpersonen|Einzelpersonen)
+  | [A-ZÄÖÜ]\s*[-–]\s*[A-ZÄÖÜ]                       # an alphabetical range: "M-Q"
+  | \d+(?:\.\d+)*\.?(?:\s.*)?                         # a number, or a numbered heading: "1. Grundsätzliche Bemerkungen"
+  | (?:Art\.?|Artikel)\s*\d.*
+  | Stellungnahmen?(?:\s+von)? | Allgemeine?\s+Bemerkungen.* | Grundsätzliche\s+Bemerkungen.* | Gesamtwürdigung
+  | Zusammenfassung.* | Einleitung | Ausgangslage | Fazit | Schlussbemerkungen? | Inhalt.* | Auflistung.*
+  | Begleitschreiben.* | Antwortformular.* | Fragebogen.* | Mesdames.* | Sehr\s+geehrte.* | img\d*.* | Datenschutz
+)$""", re.X | re.I)
+
+
+def senders_checked(rows: list[dict], pages: int) -> bool:
+    """Whether a bundle's sender list looks like one: bookmarks often head groups or the sections of a
+    letter instead of naming its sender, and such a list is not published. A form submission's name
+    comes from its contact page and needs no check."""
+    if not rows or pages / len(rows) > 30:
+        return False
+    names = [r["name"] for r in rows if "overall" not in r]
+    named = [n for n in names if n]
+    if len(names) - len(named) > len(names) / 2:  # mostly documents without a name
+        return False
+    if sum(1 for n in named if HEADING.match(n)) > len(named) / 10:
+        return False
+    return all(k < 3 for k in collections.Counter(named).values())  # a heading that every letter repeats
+
+
 def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dict:
     """The parsed senders of one consultation -> the summary the site shows."""
     acts: dict[str, dict] = {}
     for s in senders:
         for n, a in s.get("acts", {}).items():
             act = acts.setdefault(n, {"title": None, "overall": collections.Counter(), "articles": {}})
-            act["title"] = act["title"] or a["title"]
-            if a["overall"]:
-                act["overall"][a["overall"]] += 1
+            act["title"] = act["title"] or clean_title(a["title"])
+            if stance := clean_stance(a["overall"]):
+                act["overall"][stance] += 1
             for art in a["articles"]:
-                if art["stance"]:
-                    key = art["title"] or "(no title)"
-                    act["articles"].setdefault(key, collections.Counter())[art["stance"]] += 1
-    out_senders = []
+                if stance := clean_stance(art["stance"]):
+                    key = clean_title(art["title"]) or "(no title)"
+                    act["articles"].setdefault(key, collections.Counter())[stance] += 1
+    rows = []
     for s in senders:
         row = {"name": clean_name(s["name"]), "category": clean_category(s["category"])}
-        overall = {n: a["overall"] for n, a in s.get("acts", {}).items() if a["overall"]}
+        overall = {n: v for n, a in s.get("acts", {}).items() if (v := clean_stance(a["overall"]))}
         if overall:
             row["overall"] = overall
-        out_senders.append(row)
+        elif row["name"] and (NOT_A_SENDER.search(row["name"]) or OWN_PAGES.match(row["name"])
+                              or any(r["name"] == row["name"] for r in rows)):  # a sender's second document
+            continue
+        rows.append(row)
+    checked = senders_checked(rows, pages)
     return {
         "consultation": cid,
         "version": VERSION,
         "sources": urls,
         "pages": pages,
-        "senders": out_senders,
+        # unchecked: only the form submissions, whose names come from their contact pages
+        "senders_checked": checked,
+        "senders": rows if checked else [r for r in rows if "overall" in r],
         "acts": {n: {"title": a["title"], "overall": dict(a["overall"].most_common()),
                      "articles": [{"title": t, "stances": dict(c.most_common())} for t, c in a["articles"].items()]}
                  for n, a in sorted(acts.items(), key=lambda kv: int(kv[0]))},
     }
 
 
-def read_pdf(cid: str, url: str, work: Path) -> tuple[list[dict], int]:
-    """Download one statements PDF, parse it and delete it: (senders, pages)."""
+def read_pdf(cid: str, url: str, work: Path, deadline: float | None = None) -> tuple[list[dict], int]:
+    """Download one statements PDF, parse it and delete it: (senders, pages). Gives up at `deadline`
+    (time.monotonic()), so a slow file cannot keep a run from committing what it has done."""
     pdf = work / "statements.pdf"
+    left = lambda: None if deadline is None else max(1.0, deadline - time.monotonic())  # noqa: E731
     try:
-        ps.download(url, pdf)
-        pages, outline = ps.pdf_pages(pdf), ps.pdf_outline(pdf)
+        ps.download(url, pdf, deadline=deadline)
+        pages, outline = ps.pdf_pages(pdf, timeout=left()), ps.pdf_outline(pdf, timeout=left())
     finally:
         pdf.unlink(missing_ok=True)
     senders = ps.find_senders(outline, pages)
@@ -144,10 +199,13 @@ def is_current(path: Path, urls: list[str]) -> bool:
     return old.get("version") == VERSION and old.get("sources") == urls
 
 
-def index_entry(summary: dict) -> dict:
-    """What the site needs before it loads a summary: enough for its one-line description."""
-    return {"senders": len(summary["senders"]),
-            "form": sum(1 for s in summary["senders"] if s.get("overall"))}
+def index_entry(summary: dict) -> dict | None:
+    """What the site needs before it loads a summary: enough for its one-line description. senders is
+    None where the bundle's list did not pass the checks; no entry where nothing else was read either."""
+    form = sum(1 for s in summary["senders"] if s.get("overall"))
+    if not summary["senders_checked"] and not form and not summary["acts"]:
+        return None
+    return {"senders": len(summary["senders"]) if summary["senders_checked"] else None, "form": form}
 
 
 def wanted(details: dict, urls: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -158,12 +216,14 @@ def wanted(details: dict, urls: dict[str, list[str]]) -> dict[str, list[str]]:
     return {cid: urls[cid] for cid in ids}
 
 
-def build(todo: dict[str, list[str]], budget_s: float, read=read_pdf, only: str | None = None) -> tuple[int, list[str]]:
+def build(todo: dict[str, list[str]], budget_s: float, read=read_pdf, only: str | None = None,
+          grace_s: float = 1800) -> tuple[int, list[str]]:
     """Summaries for `todo` (or just `only`) that are missing or out of date, until the time budget
-    runs out; then the index of every summary in `todo`. Returns (summaries written, consultations
-    that failed)."""
+    runs out (a consultation already started gets `grace_s` more); then the index of every summary
+    in `todo`. Returns (summaries written, consultations that failed)."""
     OUT.mkdir(parents=True, exist_ok=True)
     t0, written, failed = time.monotonic(), 0, []
+    deadline = t0 + budget_s + grace_s
     with tempfile.TemporaryDirectory() as work:
         for cid, urls in todo.items():
             path = OUT / file_name(cid)
@@ -176,7 +236,7 @@ def build(todo: dict[str, list[str]], budget_s: float, read=read_pdf, only: str 
             try:
                 senders, pages = [], 0
                 for url in urls:
-                    s, n = read(cid, url, Path(work))
+                    s, n = read(cid, url, Path(work), deadline)
                     senders += s
                     pages += n
             except Exception as e:  # one unreadable PDF must not stop the others
@@ -185,14 +245,20 @@ def build(todo: dict[str, list[str]], budget_s: float, read=read_pdf, only: str 
                 continue
             write_json(path, summarize(cid, urls, senders, pages))
             written += 1
-    # Index only current summaries; drop files of consultations that left the site.
+    # Index only current summaries. Drop the files of consultations that left the site, and of those
+    # whose PDFs changed and were not read again (yet): what was corrected or withdrawn stays not served.
     index = {}
+    names = {file_name(c): c for c in todo}
     for path in sorted(OUT.glob("proj_*.json")):
-        cid = next((c for c in todo if file_name(c) == path.name), None)
-        if cid is None:
+        cid = names.get(path.name)
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        if cid is None or old.get("sources") != todo[cid]:
             path.unlink()
-        elif is_current(path, todo[cid]):
-            index[cid] = index_entry(json.loads(path.read_text(encoding="utf-8")))
+        elif old.get("version") == VERSION and (entry := index_entry(old)):
+            index[cid] = entry
     write_json(OUT / "index.json", {"version": VERSION, "since": SINCE, "consultations": index})
     return written, failed
 
@@ -205,6 +271,10 @@ def main() -> int:
     args = ap.parse_args()
     details = json.loads(DETAILS.read_text(encoding="utf-8"))
     todo = wanted(details, statements_urls())
+    have = len(list(OUT.glob("proj_*.json")))
+    if len(todo) < have / 2:  # e.g. an empty answer from Fedlex: not a reason to delete the summaries
+        sys.exit(f"[statements] only {len(todo)} consultations to summarise, against {have} summaries: "
+                 "keeping them all; check the Fedlex query")
     if args.only and args.only not in todo:
         sys.exit(f"{args.only}: not on the site, or no statements PDF")
     written, failed = build(todo, args.budget_minutes * 60, only=args.only)

@@ -61,10 +61,11 @@ SELECT ?url WHERE {{
 MAX_ATTEMPTS = 50  # per download, however far each one gets: a 500 MB file arrives in a few
 
 
-def download(url: str, path: Path) -> None:
+def download(url: str, path: Path, deadline: float | None = None) -> None:
     """Stream `url` to `path` (statement PDFs reach 500 MB), via a temporary file so a cut-off
     download is never taken for a complete one. A connection that drops part way is resumed
-    with a range request rather than started over: the largest files rarely arrive in one go."""
+    with a range request rather than started over: the largest files rarely arrive in one go. No
+    retry starts after `deadline` (time.monotonic())."""
     # a staging file of its own, so concurrent runs never write into the file being checked
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".part")
     os.close(fd)
@@ -85,7 +86,8 @@ def download(url: str, path: Path) -> None:
                     state["best"], failures = size, 0
                 else:
                     failures += 1
-                if failures == 4 or attempt == MAX_ATTEMPTS:
+                if failures == 4 or attempt == MAX_ATTEMPTS or (
+                        deadline is not None and time.monotonic() + 5 * failures >= deadline):
                     raise
                 time.sleep(5 * failures)
     finally:
@@ -135,18 +137,18 @@ def check_complete(path: Path, expected: int = 0) -> None:
             raise OSError("download cut off: no end-of-file marker")
 
 
-def pdf_pages(path: Path) -> list[str]:
+def pdf_pages(path: Path, timeout: float | None = None) -> list[str]:
     """The text of each page in content order (-raw): the forms put each label before its whole
     value, even where the layout centres the label beside a long value."""
     out = subprocess.run(["pdftotext", "-raw", "-enc", "UTF-8", str(path), "-"],
-                         check=True, capture_output=True).stdout.decode("utf-8")
+                         check=True, capture_output=True, timeout=timeout).stdout.decode("utf-8")
     return out.split("\f")[:-1] if out.endswith("\f") else out.split("\f")
 
 
-def pdf_outline(path: Path) -> list[tuple[int, int, str]]:
+def pdf_outline(path: Path, timeout: float | None = None) -> list[tuple[int, int, str]]:
     """The PDF's bookmarks as (depth, page, title), via pdftohtml (poppler-utils, like pdftotext)."""
     run = subprocess.run(["pdftohtml", "-xml", "-i", "-stdout", "-f", "1", "-l", "1", str(path)],
-                         capture_output=True)
+                         capture_output=True, timeout=timeout)
     if run.returncode:  # e.g. a PDF that forbids copying text: treat it as having no bookmarks
         print(f"[pdftohtml] no bookmarks read: {run.stderr.decode('utf-8', 'replace').strip()[:200]}",
               file=sys.stderr)
