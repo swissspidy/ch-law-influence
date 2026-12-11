@@ -5,7 +5,7 @@ Fedlex publishes the statements of a consultation only as one PDF per language, 
 thousands of pages. Consultations run through the federal online tool (consultations.admin.ch) print
 every statement in the same form, so the PDF can be read back into records:
 
-    sender (from the table of contents, with its category: cantons, parties, ...)
+    sender (from the PDF's bookmarks, with its category: cantons, parties, ...)
       act ("Rückmeldung zum 2.Erlass: Verordnung über Verpackungen ...")
         overall stance and reason ("Rückmeldung zur Gesamtvorlage", "Begründung")
         per article: title, stance ("Akzeptanz"), counter-proposal, reason
@@ -14,10 +14,11 @@ Statements sent by email are appended as attachments, which the PDF holds as pag
 only the sender, the attachment's name and its number of pages are known (no OCR here).
 
 Usage: python tools/parse_statements.py proj/2025/57/cons_1 [--search Carbotech] [--act 2]
-Needs pdftotext (poppler-utils). The PDF and the parsed records are cached under data/influence/statements/.
+Needs pdftotext and pdftohtml (poppler-utils). The PDF and the parsed records are cached under data/influence/statements/.
 """
 import argparse
 import collections
+import html
 import json
 import re
 import shutil
@@ -33,13 +34,11 @@ import fetch_influence as fi  # noqa: E402
 CACHE = fi.ROOT / "data" / "influence" / "statements"
 DL = "https://fedlex.data.admin.ch/eli/dl/"
 
-FOOTER = re.compile(r"^\s*\d+ / \d+\s*$")
-LEADER = re.compile(r"^(.*?)\s*\.{3,}\s*(\d+)\s*$")  # "Name ........ 543"
-CATEGORY = re.compile(r"^\d+\.\s+Stellungnahmen\b")
+FOOTER = re.compile(r"^\s*(\d+ / \d+|Erstellungsdatum \d\d\.\d\d\.\d{4}, \d\d:\d\d)\s*$")
 ACT = re.compile(r"^Rückmeldung zum (\d+)\.Erlass:\s*(.*)$")
-SECTION = re.compile(r"^Erlass Nr\.(\d+) (Generelle|Detaillierte) Stellungnahme\s*$")
-FIELD = re.compile(r"^(Rückmeldung zur Gesamtvorlage|Begründung:?|Titel|Akzeptanz|Gegenvorschlag)(?:\s{2,}(.*))?$")
-ATTACHMENT = re.compile(r"^Anhang:\s*(.+?)\s*$")
+SECTION = re.compile(r"^Erlass Nr\.\s*(\d*)\s*(Generelle|Detaillierte) Stellungnahme$")
+FIELD = re.compile(r"^(Rückmeldung zur Gesamtvorlage|Begründung:|Begründung|Titel|Akzeptanz|Gegenvorschlag|Anhang:)(?: (.*))?$")
+OUTLINE = re.compile(r'<(outline)>|</(outline)>|<item page="(\d+)">(.*?)</item>', re.S)
 
 
 def statements_pdf_url(cid: str, lang: str = "DEU") -> str | None:
@@ -86,114 +85,152 @@ def check_complete(path: Path, expected: int = 0) -> None:
 
 
 def pdf_pages(path: Path) -> list[str]:
-    """The text of each page, with the layout that keeps labels and values in their columns."""
-    out = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", str(path), "-"],
+    """The text of each page in content order (-raw): the forms put each label before its whole
+    value, even where the layout centres the label beside a long value."""
+    out = subprocess.run(["pdftotext", "-raw", "-enc", "UTF-8", str(path), "-"],
                          check=True, capture_output=True).stdout.decode("utf-8")
     return out.split("\f")[:-1] if out.endswith("\f") else out.split("\f")
 
 
-def table_of_contents(pages: list[str]) -> list[dict]:
-    """Senders with their category and first page, from the table of contents after the cover page.
-
-    Categories start at the left margin, senders are indented; either can wrap onto a second line,
-    and the dotted leader and the page number end the entry (the number can wrap alone)."""
-    out: list[dict] = []
-    category = None
-    buf: list[str] = []
-    for page in pages[1:]:
-        if not LEADER.match(next((ln.strip() for ln in page.splitlines() if "...." in ln), "")):
-            if out:
-                break  # past the table of contents
-            continue
-        for line in page.splitlines():
-            text = line.strip()
-            if not text or FOOTER.match(line) or text == "Inhaltsverzeichnis":
-                continue
-            buf.append(line)
-            m = LEADER.match(" ".join(b.strip() for b in buf))  # the page number can wrap too
-            if not m:
-                continue
-            name = m.group(1).strip()
-            indented = buf[0][:1].isspace()
-            buf = []
-            if not indented and CATEGORY.match(name):
-                category = name
-            else:
-                out.append({"name": name, "category": category, "first_page": int(m.group(2))})
-    for i, s in enumerate(out):
-        s["last_page"] = (out[i + 1]["first_page"] - 1) if i + 1 < len(out) else len(pages)
+def pdf_outline(path: Path) -> list[tuple[int, int, str]]:
+    """The PDF's bookmarks as (depth, page, title), via pdftohtml (poppler-utils, like pdftotext)."""
+    xml = subprocess.run(["pdftohtml", "-xml", "-i", "-stdout", "-f", "1", "-l", "1", str(path)],
+                         check=True, capture_output=True).stdout.decode("utf-8", "replace")
+    out, depth = [], 0
+    for m in OUTLINE.finditer(xml):
+        if m.group(1):
+            depth += 1
+        elif m.group(2):
+            depth -= 1
+        else:
+            out.append((depth, int(m.group(3)), html.unescape(re.sub(r"<[^>]+>", "", m.group(4))).strip()))
     return out
 
 
-def _value(v: str) -> str | None:
-    v = re.sub(r"\s+", " ", v).strip()
+def senders_from_outline(outline: list[tuple[int, int, str]], n_pages: int) -> list[dict]:
+    """Senders are the deepest bookmarks, each under its category; a sender's statement runs to the
+    page before the next sender's. Shallower leaves (cover page, table of contents) are skipped."""
+    deepest = max((d for d, _, _ in outline), default=0)
+    out, parents = [], {}
+    for i, (depth, page, title) in enumerate(outline):
+        parents[depth] = title
+        has_children = i + 1 < len(outline) and outline[i + 1][0] > depth
+        if depth == deepest and not has_children:
+            out.append({"name": title, "category": parents.get(depth - 1), "first_page": page})
+    out.sort(key=lambda s: s["first_page"])
+    for i, s in enumerate(out):
+        s["last_page"] = max(s["first_page"], (out[i + 1]["first_page"] - 1) if i + 1 < len(out) else n_pages)
+    return out
+
+
+def _value(v: str | None) -> str | None:
+    v = re.sub(r"[ \t]+", " ", v or "").strip()
     return None if v in ("", "--") else v
 
 
 def parse_statement(pages: list[str]) -> dict:
-    """One sender's pages -> its acts (overall stance and reason, articles), attachments and the
-    number of pages without text (attachments printed as images)."""
-    acts: dict[int, dict] = {}
-    attachments: list[str] = []
-    act = None
-    target = None  # the dict whose field is being filled
-    field = None
-    act_title_open = False
+    """One sender's pages (raw text) -> its acts (overall stance and reason, articles), attachments
+    and the number of pages without text (statements sent by email, printed as images).
+
+    A label counts only where the form puts one, so prose that starts with "Titel" or "Begründung"
+    stays part of the value: Gesamtvorlage -> Begründung:, and Titel -> Akzeptanz -> Gegenvorschlag
+    -> Begründung, where Titel must be followed by Akzeptanz. A value cell that a page break splits
+    can print its first lines before its label; after the one-line overall stance and Akzeptanz,
+    such lines are kept for the next field."""
+    lines: list[str] = []
     image_pages = 0
     for page in pages:
-        lines = [ln for ln in page.splitlines() if ln.strip() and not FOOTER.match(ln)]
-        if not lines:
-            image_pages += 1
+        body = [ln.strip() for ln in page.splitlines() if ln.strip() and not FOOTER.match(ln)]
+        image_pages += not body
+        lines += body
+    acts: dict[int, dict] = {}
+    attachments: list[str] = []
+    act = target = field = None
+    expect: set[str] = set()
+    pending: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if m := ACT.match(line):
+            act = acts.setdefault(int(m.group(1)), _act(m.group(2)))
+            while i < len(lines) and not SECTION.match(lines[i]) and not ACT.match(lines[i]):
+                act["title"] = f"{act['title']} {lines[i]}".strip()  # wrapped act title
+                i += 1
+            target = field = None
+            pending = []
+            expect = set()
             continue
-        for line in lines:
-            text = line.strip()
-            if m := ACT.match(text):
-                act = acts.setdefault(int(m.group(1)), {"title": m.group(2), "overall": None,
-                                                        "reason": None, "articles": []})
-                act_title_open, target, field = True, None, None
-                continue
-            if act_title_open and text.startswith("("):
-                act["title"] += " " + text  # "(Abfallverordnung, VVEA)" on the next line
-                continue
-            act_title_open = False
-            if m := ATTACHMENT.match(text):
-                attachments.append(m.group(1))
-                target, field = None, None
-                continue
-            if m := SECTION.match(text):
-                act = acts.setdefault(int(m.group(1)), {"title": None, "overall": None,
-                                                        "reason": None, "articles": []})
-                target, field = None, None
-                continue
-            if act is not None and (m := FIELD.match(line)):
-                label, value = m.group(1).rstrip(":"), m.group(2) or ""
-                if label == "Titel":
-                    target = {"title": "", "stance": None, "counter_proposal": None, "reason": None}
-                    act["articles"].append(target)
-                    field = "title"
-                elif label == "Rückmeldung zur Gesamtvorlage":
-                    target, field = act, "overall"
-                elif label == "Begründung":
-                    target = target if target is not None else act
-                    field = "reason"
-                elif label == "Akzeptanz" and target is not None and target is not act:
-                    field = "stance"
-                elif label == "Gegenvorschlag" and target is not None and target is not act:
-                    field = "counter_proposal"
-                else:
-                    continue
-                target[field] = value
-                continue
-            if target is not None and field and line[:1].isspace():
-                target[field] = (target[field] or "") + "\n" + text  # continuation of a value
+        if m := SECTION.match(line):
+            n = m.group(1)
+            if not n and i < len(lines) and lines[i].isdigit():
+                n = lines[i]  # "Erlass Nr. Generelle Stellungnahme" + "2" on its own line
+                i += 1
+            if n:
+                act = acts.setdefault(int(n), _act(""))
+            target = field = None
+            pending = []
+            expect = {"Rückmeldung zur Gesamtvorlage"} if m.group(2) == "Generelle" else {"Titel"}
+            continue
+        m = FIELD.match(line)
+        label = m.group(1) if m else None
+        if label == "Titel" and not _akzeptanz_follows(lines[i:i + 4]):
+            label = None
+        if act is not None and label == "Anhang:":
+            target, field, expect = None, "attachment", expect
+            attachments.append(m.group(2) or "")
+            continue
+        if act is not None and label in expect | ({"Titel"} if expect else set()):
+            value = m.group(2) or ""
+            if pending and label in ("Begründung:", "Gegenvorschlag"):
+                value = "\n".join(pending + [value] if value else pending)  # its cell started before a page break
+            pending = []
+            if label == "Rückmeldung zur Gesamtvorlage":
+                target, field, expect = act, "overall", {"Begründung:"}
+            elif label == "Begründung:":
+                target, field, expect = act, "reason", set()
+            elif label == "Titel":
+                target = {"title": "", "stance": None, "counter_proposal": None, "reason": None}
+                act["articles"].append(target)
+                field, expect = "title", {"Akzeptanz"}
+            elif label == "Akzeptanz":
+                field, expect = "stance", {"Gegenvorschlag"}
+            elif label == "Gegenvorschlag":
+                field, expect = "counter_proposal", {"Begründung"}
+            elif label == "Begründung":
+                field, expect = "reason", {"Titel"}
+            target[field] = value
+            continue
+        if field in ("overall", "stance"):
+            pending.append(line)  # one-line values: the rest belongs to the next field
+        elif field == "attachment" and attachments:
+            attachments[-1] += line  # a wrapped file name
+        elif target is not None and field:
+            sep = " " if field == "title" else "\n"  # titles wrap; other values keep their lines
+            target[field] = f"{target[field] or ''}{sep}{line}"
     for a in acts.values():
+        a["title"] = _value(a["title"])
         for k in ("overall", "reason"):
-            a[k] = _value(a[k] or "")
+            a[k] = _value(a[k])
         for art in a["articles"]:
             for k in art:
-                art[k] = _value(art[k] or "")
-    return {"acts": {str(k): v for k, v in sorted(acts.items())}, "attachments": attachments,
-            "image_pages": image_pages}
+                art[k] = _value(art[k])
+    return {"acts": {str(k): v for k, v in sorted(acts.items())},
+            "attachments": [a for a in attachments if _value(a)], "image_pages": image_pages}
+
+
+def _akzeptanz_follows(lines: list[str]) -> bool:
+    """Whether Akzeptanz is the next label: a wrapped article title can push it a few lines down."""
+    for ln in lines:
+        if ln.startswith("Akzeptanz "):
+            return True
+        if FIELD.match(ln) or ACT.match(ln) or SECTION.match(ln):
+            return False
+    return False
+
+
+def _act(title: str) -> dict:
+    return {"title": title, "overall": None, "reason": None, "articles": []}
 
 
 def parse(cid: str, refresh: bool = False) -> dict:
@@ -210,7 +247,7 @@ def parse(cid: str, refresh: bool = False) -> dict:
         print(f"[fedlex] downloading {url} ...", file=sys.stderr)
         download(url, pdf)
     pages = pdf_pages(pdf)
-    senders = table_of_contents(pages)
+    senders = senders_from_outline(pdf_outline(pdf), len(pages))
     for s in senders:
         s.update(parse_statement(pages[s["first_page"] - 1:s["last_page"]]))
     out = {"consultation": cid, "source": url, "pages": len(pages), "senders": senders}
