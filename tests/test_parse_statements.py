@@ -147,6 +147,34 @@ def test_download_resumes_a_cut_off_transfer(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [tmp_path / "s.pdf"]
 
 
+def test_download_keeps_the_old_validator_while_the_old_bytes_stay(tmp_path, monkeypatch):
+    old, new = b"%PDF-1.4\n" + b"o" * 5000 + b"\n%%EOF\n", b"%PDF-1.4\n" + b"n" * 6000 + b"\n%%EOF\n"
+    seen = []
+
+    def urlopen(req, timeout):
+        seen.append(req.get_header("If-range"))
+        if len(seen) == 1:  # the old file, cut off
+            return _Resp(old[:3000], 200, {"Content-Length": str(len(old)), "Last-Modified": LM})
+        # the file was replaced: every request gets the new one whole, whatever range it asks for
+        return _Resp(new, 200, {"Content-Length": str(len(new)), "ETag": '"new"'})
+
+    real_open, opens = ps.Path.open, []
+
+    def path_open(self, mode="r", *args, **kwargs):
+        if mode == "wb":
+            opens.append(self)
+            if len(opens) == 2:  # replacing the old bytes fails once, leaving them in place
+                raise OSError("no space left on device")
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.Path, "open", path_open)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
+    assert (tmp_path / "s.pdf").read_bytes() == new
+    assert seen == [None, LM, LM]  # the old bytes are never resumed under the new file's validator
+
+
 def test_download_gives_up_when_no_retry_gets_further(tmp_path, monkeypatch):
     def urlopen(req, timeout):
         return _Resp(b"%PDF-1.4\n", 200, {"Content-Length": "999"})
@@ -364,9 +392,10 @@ def test_find_senders_splits_bookmarks_at_contact_pages():
     outline = [(0, 1, "1. Kantone"), (1, 1, "LU"), (1, 4, "OW"), (0, 6, "09 Energie")]
     assert ps.find_senders(outline, pages)[-1] == {
         "name": "Swissgrid AG", "category": "09 Energie", "first_page": 6, "last_page": 7}
-    # one sender bookmark that merely reads like a section title keeps the others' names
+    # a sender bookmark that merely reads like a section title keeps its pages and the others' names
     outline = [(0, 1, "1. Kantone"), (1, 1, "LU"), (1, 3, "Kontaktangaben zur Stellungnahme (Brief)"), (1, 5, "OW")]
-    assert [s["name"] for s in ps.find_senders(outline, ["", "", "", "", "", ""])] == ["LU", "OW"]
+    assert [(s["name"], s["first_page"], s["last_page"]) for s in ps.find_senders(outline, [""] * 6)] == [
+        ("LU", 1, 2), ("Kontaktangaben zur Stellungnahme (Brief)", 3, 4), ("OW", 5, 6)]
     # the contact lines quoted inside a letter start no submission
     quoted = "Brief\nB. " + CONTACT_2026.split("\n", 1)[1]
     assert [s["name"] for s in ps.find_senders([(0, 1, "1. Kantone"), (1, 1, "LU")], ["Brief", quoted])] == ["LU"]

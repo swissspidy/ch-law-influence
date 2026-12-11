@@ -116,8 +116,9 @@ def _fetch_into(url: str, tmp: Path, state: dict) -> int:
             mode, total = "ab", int(m.group(2))
         else:  # the whole file: the first request, a server that ignores ranges, or a changed file
             mode, total = "wb", int(resp.headers.get("Content-Length") or 0)
-            state["validator"] = resp.headers.get("ETag") or resp.headers.get("Last-Modified")
         with tmp.open(mode) as f:
+            if mode == "wb":  # only once the old bytes are gone: a resume must name the file it continues
+                state["validator"] = resp.headers.get("ETag") or resp.headers.get("Last-Modified")
             shutil.copyfileobj(resp, f, 1 << 20)
     return total
 
@@ -211,7 +212,8 @@ def find_senders(outline: list[tuple[int, int, str]], pages: list[str]) -> list[
     submissions into a sender's or category's pages, bookmark the sections of each submission, or
     have no bookmarks: there a contact page starts a sender of its own, named on that page and
     filed under the bookmark it sits in. A bookmark in a bundle of section bookmarks names no
-    sender (it is a heading of some other document), so its pages count as an unnamed sender."""
+    sender (it is a heading of some other document), so its pages count as an unnamed sender;
+    elsewhere a sender bookmark is kept whatever its title, so its pages stay its own."""
     marks = senders_from_outline(outline, len(pages))
     # a bundle of section bookmarks has one on a form's contact page; a title that merely reads like
     # a section, in a bundle of named senders, does not switch the whole bundle
@@ -219,9 +221,10 @@ def find_senders(outline: list[tuple[int, int, str]], pages: list[str]) -> list[
     structural = any(SECTION_BOOKMARK.match(m["name"]) and m["first_page"] in contact_pages for m in marks)
     starts: dict[int, dict] = {}
     for m in marks:
-        if not SECTION_BOOKMARK.match(m["name"]):
-            starts[m["first_page"]] = ({"name": None, "category": None} if structural
-                                       else {"name": m["name"], "category": m["category"]})
+        if not structural:
+            starts[m["first_page"]] = {"name": m["name"], "category": m["category"]}
+        elif not SECTION_BOOKMARK.match(m["name"]):
+            starts[m["first_page"]] = {"name": None, "category": None}
     # the category a contact page falls in: the last category bookmark (above the sender level)
     # before it, or the bookmarked sender whose pages it splits; none in a bundle of section
     # bookmarks, whose upper bookmarks are other documents' headings
