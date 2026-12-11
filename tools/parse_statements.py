@@ -18,6 +18,7 @@ Needs pdftotext and pdftohtml (poppler-utils). The PDF and the parsed records ar
 """
 import argparse
 import collections
+import hashlib
 import html
 import json
 import os
@@ -251,12 +252,11 @@ def parse(cid: str, refresh: bool = False) -> dict:
         raise SystemExit(f"no statements PDF for {cid}")
     senders, n_pages = [], 0
     for i, url in enumerate(urls):
-        pdf = CACHE / (f"{stem}.pdf" if i == 0 else f"{stem}-{i + 1}.pdf")
-        source = pdf.with_suffix(".url")  # --refresh re-parses a cached PDF unless its URL changed
-        if not pdf.exists() or not source.exists() or source.read_text().strip() != url:
+        # named after its URL, so a cached PDF can only stand for the URL it came from
+        pdf = CACHE / f"{stem}-{hashlib.sha256(url.encode()).hexdigest()[:16]}.pdf"
+        if not pdf.exists():
             print(f"[fedlex] downloading {url} ...", file=sys.stderr)
             download(url, pdf)
-            source.write_text(url + "\n")
         snapshot = Path(tempfile.mkdtemp(dir=CACHE)) / pdf.name
         os.link(pdf, snapshot)  # text and bookmarks from the same file, even if pdf is replaced meanwhile
         try:
@@ -300,7 +300,8 @@ def main() -> int:
     ap.add_argument("consultation", help="Fedlex id, e.g. proj/2025/57/cons_1")
     ap.add_argument("--act", help="summarise this act (Erlass number) only")
     ap.add_argument("--search", help="list statements that mention this term")
-    ap.add_argument("--refresh", action="store_true", help="parse the cached PDF again")
+    ap.add_argument("--refresh", action="store_true",
+                    help="parse again; downloads only PDFs whose URL is not cached yet")
     args = ap.parse_args()
     t0 = time.time()
     data = parse(args.consultation, args.refresh)
