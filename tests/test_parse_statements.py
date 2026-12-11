@@ -258,17 +258,17 @@ def test_download_keeps_the_old_validator_while_the_old_bytes_stay(tmp_path, mon
         # the file was replaced: every request gets the new one whole, whatever range it asks for
         return _Resp(new, 200, {"Content-Length": str(len(new)), "ETag": '"new"'})
 
-    real_open, opens = ps.Path.open, []
+    real_staged, opens = ps._staged, []
 
-    def path_open(self, mode="r", *args, **kwargs):
+    def staged(tmp, mode):
         if mode == "wb":
-            opens.append(self)
+            opens.append(tmp)
             if len(opens) == 2:  # replacing the old bytes fails once, leaving them in place
                 raise OSError("no space left on device")
-        return real_open(self, mode, *args, **kwargs)
+        return real_staged(tmp, mode)
 
     monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
-    monkeypatch.setattr(ps.Path, "open", path_open)
+    monkeypatch.setattr(ps, "_staged", staged)
     monkeypatch.setattr(ps.time, "sleep", lambda s: None)
     ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
     assert (tmp_path / "s.pdf").read_bytes() == new
@@ -398,6 +398,23 @@ def test_download_gives_up_on_a_server_that_never_answers(tmp_path, monkeypatch)
     assert time.monotonic() - start < 2
     release.set()
     assert not list(tmp_path.iterdir())  # the staging file is gone
+
+
+def test_download_leaves_no_file_when_an_answer_comes_after_the_deadline(tmp_path, monkeypatch):
+    release = threading.Event()
+
+    def urlopen(req, timeout):  # answers, but only once the caller has given up
+        release.wait(10)
+        return _Resp(b"%PDF-1.4\n" + b"x" * 1000 + b"\n%%EOF\n", 200, {"Content-Length": "1016"})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    with pytest.raises(TimeoutError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf", deadline=time.monotonic() + 0.2)
+    release.set()
+    for t in threading.enumerate():
+        if t is not threading.current_thread() and t.daemon:
+            t.join(5)
+    assert not list(tmp_path.iterdir())
 
 
 def test_download_stops_after_a_bounded_number_of_attempts(tmp_path, monkeypatch):

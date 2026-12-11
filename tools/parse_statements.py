@@ -118,6 +118,17 @@ def _before(deadline: float | None, fn, *args):
     return out["value"]
 
 
+def _staged(tmp: Path, mode: str):
+    """The staging file opened to write ("wb") or append ("ab"), never created: once `download` has
+    removed it, a request still running past its deadline fails instead of leaving a new one."""
+    f = tmp.open("r+b")  # raises FileNotFoundError when the file is gone
+    if mode == "wb":
+        f.truncate()
+    else:
+        f.seek(0, os.SEEK_END)
+    return f
+
+
 def _fetch_into(url: str, tmp: Path, state: dict, deadline: float | None = None) -> int:
     """Append the rest of `url` to the bytes `tmp` holds, or fetch it whole; return its full size
     (0 if the server does not say). A resume names the file it continues (If-Range), so a file
@@ -133,7 +144,7 @@ def _fetch_into(url: str, tmp: Path, state: dict, deadline: float | None = None)
         resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=wait)
     except urllib.error.HTTPError as e:
         if e.code == 416:  # the saved bytes do not fit the file any more: start again (the
-            tmp.write_bytes(b"")  # largest size so far stays, so this cannot repeat forever)
+            _staged(tmp, "wb").close()  # largest size so far stays, so this cannot repeat forever)
             state["validator"] = None
         raise
     with resp:
@@ -144,7 +155,7 @@ def _fetch_into(url: str, tmp: Path, state: dict, deadline: float | None = None)
             mode, total = "ab", int(m.group(2))
         else:  # the whole file: the first request, a server that ignores ranges, or a changed file
             mode, total = "wb", int(resp.headers.get("Content-Length") or 0)
-        with tmp.open(mode) as f:
+        with _staged(tmp, mode) as f:
             if mode == "wb":  # only once the old bytes are gone: a resume must name the file it continues
                 state["validator"] = resp.headers.get("ETag") or resp.headers.get("Last-Modified")
             # read1 returns what has arrived instead of waiting for a full chunk, so a server that
