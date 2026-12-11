@@ -20,10 +20,12 @@ import argparse
 import collections
 import html
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -42,23 +44,26 @@ LABEL_ALIAS = {"Anpassungen / Gegenvorschlag": "Gegenvorschlag", "Anhang": "Anha
 OUTLINE = re.compile(r'<(outline)>|</(outline)>|<item page="(\d+)">(.*?)</item>', re.S)
 
 
-def statements_pdf_url(cid: str, lang: str = "DEU") -> str | None:
-    """URL of the PDF with all statements of consultation `cid` (e.g. proj/2025/57/cons_1)."""
+def statements_pdf_urls(cid: str, lang: str = "DEU") -> list[str]:
+    """URLs of the PDFs with the statements of consultation `cid` (e.g. proj/2025/57/cons_1); a few
+    consultations split them over several files."""
     q = f"""PREFIX jolux:<http://data.legilux.public.lu/resource/ontology/jolux#>
 SELECT ?url WHERE {{
   <{DL}{cid}/cons-pos> jolux:opinionHasDraftRelatedDocument ?d .
   ?d jolux:isRealizedBy ?e . ?e jolux:language <http://publications.europa.eu/resource/authority/language/{lang}> ;
      jolux:isEmbodiedBy/jolux:isExemplifiedBy ?url .
 }}"""
-    urls = sorted(r["url"] for r in fi.sparql_csv(q) if r["url"].endswith(".pdf"))
-    return urls[0] if urls else None
+    return sorted({r["url"] for r in fi.sparql_csv(q) if r["url"].endswith(".pdf")})
 
 
 def download(url: str, path: Path) -> None:
     """Stream `url` to `path` (statement PDFs reach 150 MB), via a temporary file so a cut-off
     download is never taken for a complete one."""
-    tmp = path.with_suffix(".part")
     for attempt in range(4):
+        # a staging file of its own, so concurrent runs never write into the file being checked
+        fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".part")
+        os.close(fd)
+        tmp = Path(name)
         try:
             req = urllib.request.Request(url, headers={"User-Agent": fi.UA})
             with urllib.request.urlopen(req, timeout=600) as resp, tmp.open("wb") as f:
@@ -68,6 +73,7 @@ def download(url: str, path: Path) -> None:
             tmp.replace(path)
             return
         except Exception:
+            tmp.unlink(missing_ok=True)
             if attempt == 3:
                 raise
             time.sleep(5 * (attempt + 1))
@@ -178,7 +184,7 @@ def parse_statement(pages: list[str]) -> dict:
         if label == "Titel" and not _akzeptanz_follows(lines[i:i + 4]):
             label = None
         if act is not None and label == "Anhang:":
-            target, field, expect = None, "attachment", expect
+            field = "attachment"  # keeps target: a label can still follow
             attachments.append(m.group(2) or "")
             continue
         if act is not None and label in expect | ({"Titel"} if expect else set()):
@@ -240,19 +246,26 @@ def parse(cid: str, refresh: bool = False) -> dict:
     out_path = CACHE / f"{stem}.json"
     if out_path.exists() and not refresh:
         return json.loads(out_path.read_text(encoding="utf-8"))
-    pdf = CACHE / f"{stem}.pdf"
-    url = statements_pdf_url(cid)
-    if not url:
+    urls = statements_pdf_urls(cid)
+    if not urls:
         raise SystemExit(f"no statements PDF for {cid}")
-    if not pdf.exists():  # --refresh re-parses; delete the PDF to fetch it again
-        print(f"[fedlex] downloading {url} ...", file=sys.stderr)
-        download(url, pdf)
-    pages = pdf_pages(pdf)
-    senders = senders_from_outline(pdf_outline(pdf), len(pages))
-    for s in senders:
-        s.update(parse_statement(pages[s["first_page"] - 1:s["last_page"]]))
-    out = {"consultation": cid, "source": url, "pages": len(pages), "senders": senders}
-    out_path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    senders, n_pages = [], 0
+    for i, url in enumerate(urls):
+        pdf = CACHE / (f"{stem}.pdf" if i == 0 else f"{stem}-{i + 1}.pdf")
+        source = pdf.with_suffix(".url")  # --refresh re-parses a cached PDF unless its URL changed
+        if not pdf.exists() or not source.exists() or source.read_text().strip() != url:
+            print(f"[fedlex] downloading {url} ...", file=sys.stderr)
+            download(url, pdf)
+            source.write_text(url + "\n")
+        pages = pdf_pages(pdf)
+        n_pages += len(pages)
+        for s in senders_from_outline(pdf_outline(pdf), len(pages)):
+            s.update(parse_statement(pages[s["first_page"] - 1:s["last_page"]]), source=url)
+            senders.append(s)
+    out = {"consultation": cid, "sources": urls, "pages": n_pages, "senders": senders}
+    tmp = out_path.with_suffix(".json.part")  # keep the last complete result until this one is
+    tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(out_path)
     return out
 
 

@@ -165,3 +165,13 @@ Anhang
         {"title": "Art. 19 Bürgschaften, Abs. 2", "stance": "Ablehnung",
          "counter_proposal": "Ersatz durch neuen Vorschlag in Abs. 1.", "reason": "Siehe generelle Bemerkungen."}]
     assert st["attachments"] == [] and st["image_pages"] == 0
+
+
+def test_parse_statement_keeps_fields_after_an_attachment_line():
+    st = ps.parse_statement(["""Rückmeldung zu: Gesetz
+Generelle Stellungnahme
+Rückmeldung zur Gesamtvorlage Ablehnung
+Anhang
+Begründung: Zu teuer.
+"""])
+    assert (st["acts"]["1"]["overall"], st["acts"]["1"]["reason"]) == ("Ablehnung", "Zu teuer.")
