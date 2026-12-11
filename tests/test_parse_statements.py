@@ -206,6 +206,21 @@ def test_download_gives_up_on_a_server_that_ignores_ranges_and_never_gets_furthe
         ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
 
 
+def test_download_stops_after_a_bounded_number_of_attempts(tmp_path, monkeypatch):
+    sizes = iter(range(100, 100000, 100))  # every attempt gets a little further, none completes
+    calls = []
+
+    def urlopen(req, timeout):
+        calls.append(1)
+        return _Resp(b"%PDF" + b"x" * next(sizes), 200, {"Content-Length": "999999", "Last-Modified": LM})
+
+    monkeypatch.setattr(ps.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    with pytest.raises(OSError):
+        ps.download("https://example.org/s.pdf", tmp_path / "s.pdf")
+    assert len(calls) == ps.MAX_ATTEMPTS
+
+
 def test_parse_statement_handles_wrapped_titles_and_page_split_cells():
     pages = ["""Rückmeldung zum 1.Erlass: Gesetz
 Erlass Nr. Generelle Stellungnahme
@@ -349,6 +364,9 @@ def test_find_senders_splits_bookmarks_at_contact_pages():
     outline = [(0, 1, "1. Kantone"), (1, 1, "LU"), (1, 4, "OW"), (0, 6, "09 Energie")]
     assert ps.find_senders(outline, pages)[-1] == {
         "name": "Swissgrid AG", "category": "09 Energie", "first_page": 6, "last_page": 7}
+    # one sender bookmark that merely reads like a section title keeps the others' names
+    outline = [(0, 1, "1. Kantone"), (1, 1, "LU"), (1, 3, "Kontaktangaben zur Stellungnahme (Brief)"), (1, 5, "OW")]
+    assert [s["name"] for s in ps.find_senders(outline, ["", "", "", "", "", ""])] == ["LU", "OW"]
     # the contact lines quoted inside a letter start no submission
     quoted = "Brief\nB. " + CONTACT_2026.split("\n", 1)[1]
     assert [s["name"] for s in ps.find_senders([(0, 1, "1. Kantone"), (1, 1, "LU")], ["Brief", quoted])] == ["LU"]

@@ -58,6 +58,9 @@ SELECT ?url WHERE {{
     return sorted({r["url"] for r in fi.sparql_csv(q) if r["url"].endswith(".pdf")})
 
 
+MAX_ATTEMPTS = 50  # per download, however far each one gets: a 500 MB file arrives in a few
+
+
 def download(url: str, path: Path) -> None:
     """Stream `url` to `path` (statement PDFs reach 500 MB), via a temporary file so a cut-off
     download is never taken for a complete one. A connection that drops part way is resumed
@@ -69,7 +72,7 @@ def download(url: str, path: Path) -> None:
     state = {"validator": None, "best": 0}
     try:
         failures = 0
-        while True:
+        for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 expected = _fetch_into(url, tmp, state)
                 check_complete(tmp, expected)
@@ -82,7 +85,7 @@ def download(url: str, path: Path) -> None:
                     state["best"], failures = size, 0
                 else:
                     failures += 1
-                if failures == 4:
+                if failures == 4 or attempt == MAX_ATTEMPTS:
                     raise
                 time.sleep(5 * failures)
     finally:
@@ -210,7 +213,10 @@ def find_senders(outline: list[tuple[int, int, str]], pages: list[str]) -> list[
     filed under the bookmark it sits in. A bookmark in a bundle of section bookmarks names no
     sender (it is a heading of some other document), so its pages count as an unnamed sender."""
     marks = senders_from_outline(outline, len(pages))
-    structural = any(SECTION_BOOKMARK.match(m["name"]) for m in marks)
+    # a bundle of section bookmarks has one on a form's contact page; a title that merely reads like
+    # a section, in a bundle of named senders, does not switch the whole bundle
+    contact_pages = {n for n, page in enumerate(pages, 1) if CONTACT.search(page)}
+    structural = any(SECTION_BOOKMARK.match(m["name"]) and m["first_page"] in contact_pages for m in marks)
     starts: dict[int, dict] = {}
     for m in marks:
         if not SECTION_BOOKMARK.match(m["name"]):
