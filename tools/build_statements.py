@@ -119,11 +119,26 @@ def sender_base(name: str) -> str:
     return base or name
 
 
+# the document part of a file name: "RRB-2025-0786-Missiv", "RRB 2025 0454 Fragebogen", "113Schreiben DEK"
+DOCUMENT_TAIL = re.compile(r"[\s_-]*(?:\b|(?<=\d))(?:RRB[\s_-]+)?(?:Missiv|Schreiben|Begleitschreiben|Begleitbrief|Brief"
+                           r"|Fragebogen|Antwortformular|Antwortenblatt|Formular)\b.*$", re.I)
+
+
+def same_submission(prev: str, name: str) -> bool:
+    """Whether two bookmarks in a row are documents of one submission: the same glued number
+    ("3Stellungnahme …", "3Antwortformular") or the same name before a document label."""
+    lead = re.compile(r"^(\d+)(?=[^\W\d_]{3})")  # not "27a Die Mitte"
+    if (a := lead.match(prev)) and (b := lead.match(name)):
+        return a.group(1) == b.group(1)
+    a, b = DOCUMENT_TAIL.sub("", prev).strip(), DOCUMENT_TAIL.sub("", name).strip()
+    return a == b and len(a) >= 3 and (a != prev or b != name)
+
+
 # Bookmarks that head a group or a section rather than name a sender
 HEADING = re.compile(r"""^(?:(?:STN|SN|Stellungnahmen?)\s+)?(?:
     (?:der\s+)?(?:Kantone?|(?:politische\s+)?Parteien\b.*|(?:Dach)?verbände|Organisationen|Weitere\b.*|Übrige\b.*
      |Interessierte\s+Kreise.*|Gesamtschweizerische\b.*|In\s+der\s+Bundesversammlung\b.*|Privatpersonen|Einzelpersonen)
-  | [A-ZÄÖÜ]\s*[-–]\s*[A-ZÄÖÜ]                       # an alphabetical range: "M-Q"
+  | (?:.*\s)?[A-ZÄÖÜ]\s*(?:[-–]|bis|und)\s*[A-ZÄÖÜ]     # an alphabetical range: "M-Q", "VCS CbisF"
   | \d+(?:\.\d+)*\.?(?:\s.*)?                         # a number, or a numbered heading: "1. Grundsätzliche Bemerkungen"
   | (?:Art\.?|Artikel)\s*\d.*
   | Stellungnahmen?(?:\s+von)? | Allgemeine?\s+Bemerkungen.* | Grundsätzliche\s+Bemerkungen.* | Gesamtwürdigung
@@ -175,6 +190,11 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
         if s.get("waiver") or re.search(r"\bVerzicht", row["category"] or "") or name and (
                 NOT_A_SENDER.search(name) or OWN_PAGES.match(name)):
             continue
+        if name and rows and (last := rows[-1]) and not last.get("form") and last["name"] and \
+                last["category"] == row["category"] and same_submission(last["name"], name):
+            if name == DOCUMENT_TAIL.sub("", last["name"]).strip():
+                last["name"] = name  # the bookmark that names the sender alone
+            continue  # the next document of the submission just listed
         if name and (same := next((r for r in rows if not r.get("form") and r["name"] and (
                 r["name"] == name or (r["category"] == row["category"]
                                       and sender_base(r["name"]) == sender_base(name)))), None)):
