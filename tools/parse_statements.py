@@ -309,11 +309,12 @@ def main() -> int:
     print(f"{data['pages']} pages, {len(senders)} senders ({len(form)} with form answers, "
           f"{sum(1 for s in senders if s['attachments'])} with attachments) in {time.time() - t0:.1f}s")
     print("by category:", dict(collections.Counter((s["category"] or "?").split(" / ")[0] for s in senders)))
-    titles: dict[str, str] = {}
+    titles: dict[str, str | None] = {}
     for s in form:
         for n, a in s["acts"].items():  # some layouts print no act title
-            titles[n] = titles.get(n) or a["title"] or "(no title in the PDF)"
+            titles[n] = titles.get(n) or a["title"]
     for n, title in sorted(titles.items(), key=lambda kv: int(kv[0])):
+        title = title or "(no title in the PDF)"
         if args.act and n != args.act:
             continue
         acts = [s["acts"][n] for s in form if n in s["acts"]]
