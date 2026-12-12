@@ -133,6 +133,16 @@ def _words(name: str) -> set[str]:
     return {w for w in re.findall(r"[^\W\d_]{2,}", name.lower()) if w not in GENERIC_WORDS}
 
 
+CANTON_CODE = re.compile(r"\b(ZH|BE|LU|UR|SZ|OW|NW|GL|ZG|FR|SO|BS|BL|SH|AR|AI|SG|GR|AG|TG|TI|VD|VS|NE|GE|JU)\b")
+
+
+def _other_canton(a: str, b: str) -> bool:
+    """Whether two names name different cantons ("2 Kanton AG", "2a Kanton BE"): two senders, whatever
+    their serials say. An enclosure need not repeat its sender ("57b … Stellungnahme ChemV")."""
+    ca, cb = set(CANTON_CODE.findall(a)), set(CANTON_CODE.findall(b))
+    return bool(ca and cb and not ca & cb)
+
+
 GENERIC_WORDS = {"stellungnahme", "vernehmlassung", "vernehmlassungsantwort", "brief", "schreiben", "begleitschreiben",
                  "formular", "fragebogen", "antwortformular", "mail", "kanton", "kantons", "canton", "cantone", "kt",
                  "bag", "bundesamt", "der", "die", "das", "des", "zur", "zum", "und", "de", "fr", "it", "du", "la",
@@ -145,7 +155,8 @@ GENERIC_WORDS = {"stellungnahme", "vernehmlassung", "vernehmlassungsantwort", "b
                  "schweizerischer", "suisse", "svizzera", "swiss"}
 
 
-# a bundle's serial number: "15 OW-…" then "15b OW-…" (its enclosure) are one submission, and so are
+# a bundle's serial number: "15 OW-…" then "15b OW-…" (its enclosure) are one submission (not "2 Kanton AG"
+# and "2a Kanton BE", which name two cantons), and so are
 # two documents numbered "58" that share a name ("Henkel") where (nearly) every sender has a number of
 # its own; "27a Die Mitte" and
 # "27b Grüne" are two, and so are "01_Kanton AG" and "01_Kanton AI" (a category's number)
@@ -229,7 +240,8 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
         if name and rows and (last := rows[-1]) and not last.get("form") and last["name"] and \
                 last["category"] == row["category"] and (same_submission(last["name"], name) or (
                     row_serial and serial and serial.group(1) == row_serial.group(1) and not row_serial.group(2)
-                    and (serial.group(2) or numbered_each and _words(last["name"]) & _words(name)))):
+                    and (serial.group(2) or numbered_each and _words(last["name"]) & _words(name))
+                    and not _other_canton(last["name"], name))):
             if sender_base(last["name"]) == sender_base(name):
                 last["name"] = sender_base(name)  # "LU 01" and "LU 02 FDK" -> "LU"
             if name == DOCUMENT_TAIL.sub("", last["name"]).strip():
