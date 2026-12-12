@@ -274,3 +274,54 @@ def test_alphabetical_bundles_are_headings():
     for name in ["VCS AundB", "VCS CbisF", "M-Q"]:
         assert bs.HEADING.match(name), name
     assert not bs.HEADING.match("VCS Sektion Glarus")
+
+
+def test_sender_base_drops_brackets_around_the_name():
+    assert bs.sender_base("2a (BE)") == "BE"
+    assert bs.sender_base("1a SGV") == "SGV"
+
+
+def test_summarize_merges_a_bundles_enclosures_by_serial_number():
+    names = [("15 OW-#1249197-v1-Vernehmlassung BAG", None), ("15b OW-#1248659-v1-Mitbericht LdU", None),
+             ("01 Kanton AG", None), ("01 Kanton AI", None),
+             ("27a Die Mitte", None), ("27b Grüne", None),
+             ("2 Kanton BE", None), ("2a Kanton GE", None)]
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 20)
+    assert [s["name"] for s in out["senders"]] == [
+        "OW-#1249197-v1-Vernehmlassung BAG", "Kanton AG", "Kanton AI", "27a Die Mitte", "27b Grüne",
+        "Kanton BE", "2a Kanton GE"]
+
+
+def test_a_skipped_waiver_does_not_carry_its_serial():
+    rows = [_sender("01 Kanton BE", "Kantone"), _sender("15 Partei Verzicht", "Parteien"), _sender("15b Kanton OW", "Kantone")]
+    rows[1]["waiver"] = True
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], rows, 20)
+    assert [s["name"] for s in out["senders"]] == ["Kanton BE", "15b Kanton OW"]
+
+
+def test_a_skipped_row_with_another_serial_ends_the_serial_run():
+    rows = [_sender("15 Kanton BE", "Kantone"), _sender("16 Kanton UR", "Kantone"), _sender("15b Verband X", "Kantone")]
+    rows[1]["waiver"] = True
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], rows, 20)
+    assert [s["name"] for s in out["senders"]] == ["Kanton BE", "15b Verband X"]
+
+
+def test_summarize_merges_a_repeated_serial_only_where_each_sender_has_one():
+    names = [(f"{n} {v}", None) for n, v in enumerate(["SGB", "SBV", "VCS", "WWF", "TCS", "SVP", "SP", "FDP", "GLP", "EVP", "BDP"], 1)] + [
+        ("58 2021-07-06 Brief BAG Henkel", None), ("58 Henkel AG Vernehmlassung", None)]
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 40)
+    assert [s["name"] for s in out["senders"]][-1] == "Brief BAG Henkel"
+    assert len(out["senders"]) == 12
+    # two senders that share a number by mistake stay two
+    names = names[:11] + [("6 NW", None), ("6 Stellungnahme OW", None)]
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 40)
+    assert [s["name"] for s in out["senders"]][-2:] == ["NW", "Stellungnahme OW"]
+    names = names[:11] + [("19 Stellungnahme Staatskanzlei Thurgau", None), ("19 Stellungnahme Staatskanzlei TI", None)]
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 40)
+    assert len(out["senders"]) == 13
+    names = names[:11] + [("19 Alpha AG", None), ("19 Beta AG", None)]  # a legal form names no sender
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 40)
+    assert len(out["senders"]) == 13
+    names = [(f"01_Kanton {c}", "Kantone") for c in ["AG", "AI", "AR", "BE", "BL", "BS", "FR", "GE", "GL", "GR", "JU"]]
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 40)
+    assert len(out["senders"]) == 11

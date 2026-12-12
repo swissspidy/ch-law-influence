@@ -27,7 +27,7 @@ import fetch_influence as fi  # noqa: E402
 import parse_statements as ps  # noqa: E402
 
 SINCE = "2021-01-01"  # older bundles rarely have bookmarks that name the senders
-VERSION = 3  # bump when the summary layout or the parser changes, to rebuild every summary
+VERSION = 4  # bump when the summary layout or the parser changes, to rebuild every summary
 OUT = fi.ROOT / "docs/data/statements"
 DETAILS = fi.ROOT / "docs/data/influence-details.json"
 
@@ -110,7 +110,7 @@ OWN_PAGES = re.compile(r"^(?:Inhalt.*|Deckblatt|Titelblatt|Übersicht.*|Auflistu
                        r"|(?:Vernehmlassungs)?[Tt]eilnehmende.*|Teilnehmer.*|Zusammenstellung.*|\d+)$", re.I)
 # What tells one sender's documents apart: "Kanton NW Brief" / "Kanton NW FB", "LU 01" / "LU 02 FDK"
 DOCUMENT = re.compile(r"\s+(?:0?\d\b.*|Brief|Begleitbrief|Begleitschreiben|FB|Fragebogen|Formular|Antwortformular"
-                      r"|Stellungnahme|Vernehmlassungsantwort|\(?(?:DE|FR|IT|d|f|i)\)?)$", re.I)
+                      r"|Stellungnahme|Synopse|Vernehmlassungsantwort|\(?(?:DE|FR|IT|d|f|i)\)?)$", re.I)
 
 
 def sender_base(name: str) -> str:
@@ -118,12 +118,49 @@ def sender_base(name: str) -> str:
     base = re.sub(r"^[A-Z]{0,2}\d+[a-z]\s+", "", name)  # "1a SGV", "A4a BPUK"
     while (shorter := DOCUMENT.sub("", base).strip()) and shorter != base:
         base = shorter
+    if m := re.fullmatch(r"\((.+)\)", base):
+        base = m.group(1)  # "2a (BE)" -> "BE", not "(BE)"
     return base or name
 
 
 # the document part of a file name: "RRB-2025-0786-Missiv", "RRB 2025 0454 Fragebogen", "113Schreiben DEK"
 DOCUMENT_TAIL = re.compile(r"[\s_-]*(?:\b|(?<=\d))(?:RRB[\s_-]+)?(?:Missiv|Schreiben|Begleitschreiben|Begleitbrief|Brief"
                            r"|Fragebogen|Antwortformular|Antwortenblatt|Formular)\b.*$", re.I)
+
+
+def _words(name: str) -> set[str]:
+    """The words of a name that can tell its sender ("henkel", "vdk", "lu"), without the generic ones."""
+    return {w for w in re.findall(r"[^\W\d_]{2,}", name.lower()) if w not in GENERIC_WORDS}
+
+
+CANTON_CODE = re.compile(r"\b(ZH|BE|LU|UR|SZ|OW|NW|GL|ZG|FR|SO|BS|BL|SH|AR|AI|SG|GR|AG|TG|TI|VD|VS|NE|GE|JU)\b")
+
+
+def _other_canton(a: str, b: str) -> bool:
+    """Whether two names name different cantons ("2 Kanton AG", "2a Kanton BE"): two senders, whatever
+    their serials say. An enclosure need not repeat its sender ("57b … Stellungnahme ChemV")."""
+    ca, cb = set(CANTON_CODE.findall(a)), set(CANTON_CODE.findall(b))
+    return bool(ca and cb and not ca & cb)
+
+
+GENERIC_WORDS = {"stellungnahme", "vernehmlassung", "vernehmlassungsantwort", "brief", "schreiben", "begleitschreiben",
+                 "formular", "fragebogen", "antwortformular", "mail", "kanton", "kantons", "canton", "cantone", "kt",
+                 "bag", "bundesamt", "der", "die", "das", "des", "zur", "zum", "und", "de", "fr", "it", "du", "la",
+                 "le", "et", "von", "an", "lettre", "annexe", "beilage", "anhang", "rrb", "stn", "consultation",
+                 "staatskanzlei", "standeskanzlei", "kantonskanzlei", "landeskanzlei", "ratskanzlei", "chancellerie",
+                 "cancelleria", "regierungsrat", "regierungsrates", "conseil", "état", "etat", "consiglio", "stato",
+                 # legal forms and words many organisations share
+                 "ag", "sa", "gmbh", "sàrl", "sarl", "kg", "kgaa", "co", "inc", "ltd", "eg", "verein", "verband",
+                 "genossenschaft", "stiftung", "association", "fondation", "schweiz", "schweizer", "schweizerische",
+                 "schweizerischer", "suisse", "svizzera", "swiss"}
+
+
+# a bundle's serial number: "15 OW-…" then "15b OW-…" (its enclosure) are one submission (not "2 Kanton AG"
+# and "2a Kanton BE", which name two cantons), and so are
+# two documents numbered "58" that share a name ("Henkel") where (nearly) every sender has a number of
+# its own; "27a Die Mitte" and
+# "27b Grüne" are two, and so are "01_Kanton AG" and "01_Kanton AI" (a category's number)
+SERIAL = re.compile(r"^(\d{1,3})([a-z]?)\s")  # not a date: "2025 05 08 …"
 
 
 def same_submission(prev: str, name: str) -> bool:
@@ -180,8 +217,12 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
                 if stance := clean_stance(art["stance"]):  # counted by the whole title, shown shortened
                     act["articles"].setdefault(art["title"] or "(no title)", collections.Counter())[stance] += 1
     rows: list[dict] = []
+    row_serial = None  # the serial of the last row kept, not of a waiver skipped since
+    serials = [m.group(1) for x in senders if (m := SERIAL.match((x["name"] or "").replace("_", " ").strip()))]
+    numbered_each = len(serials) >= 10 and len(set(serials)) >= 0.8 * len(serials)  # not "01_" for a whole category
     for s in senders:
         row = {"name": clean_name(s["name"]), "category": clean_category(s["category"])}
+        serial = SERIAL.match((s["name"] or "").replace("_", " ").strip())
         if s.get("acts"):  # an online-form submission: named on its contact page
             row["form"] = True
             overall = {n: v for n, a in s["acts"].items() if (v := clean_stance(a["overall"]))}
@@ -190,13 +231,21 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
             elif s.get("waiver") or any(re.search(r"\bVerzicht", a["overall"] or "") for a in s["acts"].values()):
                 continue  # it waives its statement
             rows.append(row)
+            row_serial = serial
             continue
         name = row["name"]
         if s.get("waiver") or re.search(r"\bVerzicht", row["category"] or "") or name and (
                 NOT_A_SENDER.search(name) or OWN_PAGES.match(name) or NO_NAME.match(name)):
+            if serial and row_serial and serial.group(1) != row_serial.group(1):
+                row_serial = None  # "15 A", a skipped "16 …", "15b B": not adjacent any more
             continue
         if name and rows and (last := rows[-1]) and not last.get("form") and last["name"] and \
-                last["category"] == row["category"] and same_submission(last["name"], name):
+                last["category"] == row["category"] and (same_submission(last["name"], name) or (
+                    row_serial and serial and serial.group(1) == row_serial.group(1) and not row_serial.group(2)
+                    and (serial.group(2) or numbered_each and _words(last["name"]) & _words(name))
+                    and not _other_canton(last["name"], name))):
+            if sender_base(last["name"]) == sender_base(name):
+                last["name"] = sender_base(name)  # "LU 01" and "LU 02 FDK" -> "LU"
             if name == DOCUMENT_TAIL.sub("", last["name"]).strip():
                 last["name"] = name  # the bookmark that names the sender alone
             continue  # the next document of the submission just listed
@@ -207,6 +256,7 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
                 same["name"] = sender_base(name)  # another document of a sender listed already
             continue
         rows.append(row)
+        row_serial = serial
     checked = senders_checked(rows, pages)
     if checked:  # a list with hardly any headings: leave those few out
         rows = [r for r in rows if r.get("form") or not (r["name"] and HEADING.match(r["name"])
