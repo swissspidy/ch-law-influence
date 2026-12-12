@@ -669,6 +669,10 @@ def test_senders_from_outline_opens_groups_of_senders():
     outline = [(0, 1 + 2 * k, f"Kanton {c}") for k, c in enumerate(["BE", "UR", "ZG", "VS"])]
     outline += [(0, 9, ".pdf"), (1, 10, "Einleitung"), (1, 11, "Fazit"), (0, 13, "Kanton TI")]
     assert [(s[0], s[2]) for s in _senders(outline, 14)][-2:] == [(None, 9), ("Kanton TI", 13)]
+    # nor is one whose first bookmark starts after its own first page
+    outline = [(0, 1 + 2 * k, f"Kanton {c}") for k, c in enumerate(["BE", "UR", "ZG", "VS"])]
+    outline += [(0, 9, ".pdf"), (1, 10, "FDP"), (1, 11, "SP"), (0, 13, "Kanton TI")]
+    assert [s[2] for s in _senders(outline, 14)][4] == 9
 
 
 def test_senders_from_outline_keeps_a_letters_parts_together():
@@ -735,6 +739,11 @@ Art. 5 ist abzulehnen.
 Akzeptanz JA
 Gegenvorschlag --
 Begründung --
+1. Zustimmung unter folgenden Bedingungen
+""", """Titel Ziff. 2 Neue Pflichten
+Akzeptanz JA
+Gegenvorschlag --
+Begründung --
 """, """Titel ausser bei Kleinfahrzeugen?
 Akzeptanz NEIN
 """]
@@ -746,5 +755,6 @@ Akzeptanz NEIN
         ("2.7 Befürworten Sie das Verbot?", "JA", "Nur\n120 Fr./t sind tragbar."),  # no question number: kept
         ("2.8 Befürworten Sie eine Pauschale?", "JA", None),
         ("2.9 Befürworten Sie Art. 5?", "NEIN", "Wir lehnen ab.\nArt. 5 ist abzulehnen."),  # a sentence: kept
-        ("Anhang 3 (Art. 37 Abs. 3)", "JA", None),
+        ("Anhang 3 (Art. 37 Abs. 3)", "JA", "--\n1. Zustimmung unter folgenden Bedingungen"),  # kept: a heading follows
+        ("Ziff. 2 Neue Pflichten", "JA", None),
         ("ausser bei Kleinfahrzeugen?", "NEIN", None)]

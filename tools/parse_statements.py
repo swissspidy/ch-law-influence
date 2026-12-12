@@ -380,6 +380,8 @@ def _outline_entries(outline: list[tuple[int, int, str]]) -> tuple[list[dict], d
         if not re.fullmatch(r"\.?pdf|", _norm(outline[i][2]), re.I):
             return False
         direct = [k for k in kids[i] if outline[k][0] == outline[i][0] + 1]
+        if not direct or outline[direct[0]][1] != outline[i][1]:
+            return False  # its first page is its own: one submission, or the end of the one before would take it
         named = [k for k in direct if bookmark_kind(outline[k][2]) in ("sender", "category", "range") or nameless(k)]
         return bool(named) and len(named) * 2 >= len(direct)  # files without names can nest: ".pdf" > ".pdf" > "A-G.pdf"
 
@@ -568,7 +570,7 @@ def find_senders(outline: list[tuple[int, int, str]], pages: list[str]) -> list[
 
 TITLE_LINES = 10  # how far below "Titel" its "Akzeptanz" may be
 SENTENCE_END = (".", "!", ";", ":")  # a question cut by a page break ends mid-sentence, or with "?" when whole
-TITLE_START = re.compile(r"^(?:Anhang|Annexe?|Allegato|Art\.|Artikel|Ziff\.|Abschnitt|Kapitel|Chapitre|Capitolo|Titel)\b")
+TITLE_START = re.compile(r"^(?:(?:Anhang|Annexe?|Allegato|Artikel|Abschnitt|Kapitel|Chapitre|Capitolo|Titel)\b|(?:Art|Ziff|Abs|Bst|lit)\.)")
 QUESTION_START = re.compile(r"^(?:\d+(?:\.\d+)+\.?|\d+\.|Art\.|§)\s")  # "2.6 Befürworten ...", "1. Allgemein", "Art. 5 ..."
 
 

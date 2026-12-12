@@ -128,8 +128,21 @@ DOCUMENT_TAIL = re.compile(r"[\s_-]*(?:\b|(?<=\d))(?:RRB[\s_-]+)?(?:Missiv|Schre
                            r"|Fragebogen|Antwortformular|Antwortenblatt|Formular)\b.*$", re.I)
 
 
-# a bundle's serial number: "15 OW-…" then "15b OW-…" (its enclosure) are one submission; "27a Die
-# Mitte" and "27b Grüne" are two, and so are "01_Kanton AG" and "01_Kanton AI" (a category's number)
+def _words(name: str) -> set[str]:
+    """The words of a name that can tell its sender ("henkel", "vdk", "lu"), without the generic ones."""
+    return {w for w in re.findall(r"[^\W\d_]{2,}", name.lower()) if w not in GENERIC_WORDS}
+
+
+GENERIC_WORDS = {"stellungnahme", "vernehmlassung", "vernehmlassungsantwort", "brief", "schreiben", "begleitschreiben",
+                 "formular", "fragebogen", "antwortformular", "mail", "kanton", "kantons", "canton", "cantone", "kt",
+                 "bag", "bundesamt", "der", "die", "das", "des", "zur", "zum", "und", "de", "fr", "it", "du", "la",
+                 "le", "et", "von", "an", "lettre", "annexe", "beilage", "anhang", "rrb", "stn", "consultation"}
+
+
+# a bundle's serial number: "15 OW-…" then "15b OW-…" (its enclosure) are one submission, and so are
+# two documents numbered "58" that share a name ("Henkel") where (nearly) every sender has a number of
+# its own; "27a Die Mitte" and
+# "27b Grüne" are two, and so are "01_Kanton AG" and "01_Kanton AI" (a category's number)
 SERIAL = re.compile(r"^(\d{1,3})([a-z]?)\s")  # not a date: "2025 05 08 …"
 
 
@@ -188,6 +201,8 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
                     act["articles"].setdefault(art["title"] or "(no title)", collections.Counter())[stance] += 1
     rows: list[dict] = []
     row_serial = None  # the serial of the last row kept, not of a waiver skipped since
+    serials = [m.group(1) for x in senders if (m := SERIAL.match((x["name"] or "").replace("_", " ").strip()))]
+    numbered_each = len(serials) >= 10 and len(set(serials)) >= 0.8 * len(serials)  # not "01_" for a whole category
     for s in senders:
         row = {"name": clean_name(s["name"]), "category": clean_category(s["category"])}
         serial = SERIAL.match((s["name"] or "").replace("_", " ").strip())
@@ -208,7 +223,9 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
         if name and rows and (last := rows[-1]) and not last.get("form") and last["name"] and \
                 last["category"] == row["category"] and (same_submission(last["name"], name) or (
                     row_serial and serial and serial.group(1) == row_serial.group(1) and not row_serial.group(2)
-                    and serial.group(2))):
+                    and (serial.group(2) or numbered_each and _words(last["name"]) & _words(name)))):
+            if sender_base(last["name"]) == sender_base(name):
+                last["name"] = sender_base(name)  # "LU 01" and "LU 02 FDK" -> "LU"
             if name == DOCUMENT_TAIL.sub("", last["name"]).strip():
                 last["name"] = name  # the bookmark that names the sender alone
             continue  # the next document of the submission just listed

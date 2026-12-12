@@ -295,3 +295,18 @@ def test_a_skipped_waiver_does_not_carry_its_serial():
     rows[1]["waiver"] = True
     out = bs.summarize("proj/2021/1/cons_1", ["u"], rows, 20)
     assert [s["name"] for s in out["senders"]] == ["Kanton BE", "15b Kanton OW"]
+
+
+def test_summarize_merges_a_repeated_serial_only_where_each_sender_has_one():
+    names = [(f"{n} {v}", None) for n, v in enumerate(["SGB", "SBV", "VCS", "WWF", "TCS", "SVP", "SP", "FDP", "GLP", "EVP", "BDP"], 1)] + [
+        ("58 2021-07-06 Brief BAG Henkel", None), ("58 Henkel AG Vernehmlassung", None)]
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 40)
+    assert [s["name"] for s in out["senders"]][-1] == "Brief BAG Henkel"
+    assert len(out["senders"]) == 12
+    # two senders that share a number by mistake stay two
+    names = names[:11] + [("6 NW", None), ("6 Stellungnahme OW", None)]
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 40)
+    assert [s["name"] for s in out["senders"]][-2:] == ["NW", "Stellungnahme OW"]
+    names = [(f"01_Kanton {c}", "Kantone") for c in ["AG", "AI", "AR", "BE", "BL", "BS", "FR", "GE", "GL", "GR", "JU"]]
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 40)
+    assert len(out["senders"]) == 11
