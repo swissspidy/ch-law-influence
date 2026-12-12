@@ -136,7 +136,9 @@ def _words(name: str) -> set[str]:
 GENERIC_WORDS = {"stellungnahme", "vernehmlassung", "vernehmlassungsantwort", "brief", "schreiben", "begleitschreiben",
                  "formular", "fragebogen", "antwortformular", "mail", "kanton", "kantons", "canton", "cantone", "kt",
                  "bag", "bundesamt", "der", "die", "das", "des", "zur", "zum", "und", "de", "fr", "it", "du", "la",
-                 "le", "et", "von", "an", "lettre", "annexe", "beilage", "anhang", "rrb", "stn", "consultation"}
+                 "le", "et", "von", "an", "lettre", "annexe", "beilage", "anhang", "rrb", "stn", "consultation",
+                 "staatskanzlei", "standeskanzlei", "kantonskanzlei", "landeskanzlei", "ratskanzlei", "chancellerie",
+                 "cancelleria", "regierungsrat", "regierungsrates", "conseil", "état", "etat", "consiglio", "stato"}
 
 
 # a bundle's serial number: "15 OW-…" then "15b OW-…" (its enclosure) are one submission, and so are
