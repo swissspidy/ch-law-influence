@@ -187,10 +187,10 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
                 if stance := clean_stance(art["stance"]):  # counted by the whole title, shown shortened
                     act["articles"].setdefault(art["title"] or "(no title)", collections.Counter())[stance] += 1
     rows: list[dict] = []
-    serial = None
+    row_serial = None  # the serial of the last row kept, not of a waiver skipped since
     for s in senders:
         row = {"name": clean_name(s["name"]), "category": clean_category(s["category"])}
-        prev_serial, serial = serial, SERIAL.match((s["name"] or "").replace("_", " ").strip())
+        serial = SERIAL.match((s["name"] or "").replace("_", " ").strip())
         if s.get("acts"):  # an online-form submission: named on its contact page
             row["form"] = True
             overall = {n: v for n, a in s["acts"].items() if (v := clean_stance(a["overall"]))}
@@ -199,6 +199,7 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
             elif s.get("waiver") or any(re.search(r"\bVerzicht", a["overall"] or "") for a in s["acts"].values()):
                 continue  # it waives its statement
             rows.append(row)
+            row_serial = serial
             continue
         name = row["name"]
         if s.get("waiver") or re.search(r"\bVerzicht", row["category"] or "") or name and (
@@ -206,7 +207,7 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
             continue
         if name and rows and (last := rows[-1]) and not last.get("form") and last["name"] and \
                 last["category"] == row["category"] and (same_submission(last["name"], name) or (
-                    prev_serial and serial and serial.group(1) == prev_serial.group(1) and not prev_serial.group(2)
+                    row_serial and serial and serial.group(1) == row_serial.group(1) and not row_serial.group(2)
                     and serial.group(2))):
             if name == DOCUMENT_TAIL.sub("", last["name"]).strip():
                 last["name"] = name  # the bookmark that names the sender alone
@@ -218,6 +219,7 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
                 same["name"] = sender_base(name)  # another document of a sender listed already
             continue
         rows.append(row)
+        row_serial = serial
     checked = senders_checked(rows, pages)
     if checked:  # a list with hardly any headings: leave those few out
         rows = [r for r in rows if r.get("form") or not (r["name"] and HEADING.match(r["name"])

@@ -414,9 +414,9 @@ def _outline_entries(outline: list[tuple[int, int, str]]) -> tuple[list[dict], d
                 promote[k] = parent
             continue
         if direct and (kind == "category" or (kind == "sender" and is_group(i))):
-            groups[page] = title
             outer = parent if kind == "sender" and parent and (bookmark_kind(parent) == "category" or (
                 numbered.match(parent) and not BUNDLE_BOOKMARK.search(_norm(parent)))) else title
+            groups[page] = outer  # contact pages in the group take the same category
             for k in direct:  # a named group keeps the category it is filed under ("Insieme" in "07-Andere")
                 promote[k] = outer
             continue
