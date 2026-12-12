@@ -310,6 +310,9 @@ def test_summarize_merges_a_repeated_serial_only_where_each_sender_has_one():
     names = names[:11] + [("19 Stellungnahme Staatskanzlei Thurgau", None), ("19 Stellungnahme Staatskanzlei TI", None)]
     out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 40)
     assert len(out["senders"]) == 13
+    names = names[:11] + [("19 Alpha AG", None), ("19 Beta AG", None)]  # a legal form names no sender
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 40)
+    assert len(out["senders"]) == 13
     names = [(f"01_Kanton {c}", "Kantone") for c in ["AG", "AI", "AR", "BE", "BL", "BS", "FR", "GE", "GL", "GR", "JU"]]
     out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 40)
     assert len(out["senders"]) == 11

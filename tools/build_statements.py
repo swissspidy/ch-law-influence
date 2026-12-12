@@ -138,7 +138,11 @@ GENERIC_WORDS = {"stellungnahme", "vernehmlassung", "vernehmlassungsantwort", "b
                  "bag", "bundesamt", "der", "die", "das", "des", "zur", "zum", "und", "de", "fr", "it", "du", "la",
                  "le", "et", "von", "an", "lettre", "annexe", "beilage", "anhang", "rrb", "stn", "consultation",
                  "staatskanzlei", "standeskanzlei", "kantonskanzlei", "landeskanzlei", "ratskanzlei", "chancellerie",
-                 "cancelleria", "regierungsrat", "regierungsrates", "conseil", "état", "etat", "consiglio", "stato"}
+                 "cancelleria", "regierungsrat", "regierungsrates", "conseil", "état", "etat", "consiglio", "stato",
+                 # legal forms and words many organisations share
+                 "ag", "sa", "gmbh", "sàrl", "sarl", "kg", "kgaa", "co", "inc", "ltd", "eg", "verein", "verband",
+                 "genossenschaft", "stiftung", "association", "fondation", "schweiz", "schweizer", "schweizerische",
+                 "schweizerischer", "suisse", "svizzera", "swiss"}
 
 
 # a bundle's serial number: "15 OW-…" then "15b OW-…" (its enclosure) are one submission, and so are
