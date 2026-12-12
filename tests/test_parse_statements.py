@@ -655,16 +655,20 @@ def test_senders_from_outline_opens_groups_of_senders():
     cantons = [(1, 1 + 2 * k, f"Kanton {c}") for k, c in enumerate(["BE", "UR", "ZG", "VS", "TI", "JU"])]
     energy = [(2, 13 + 2 * k, f"Energie {k}") for k in range(5)]
     transport = [(2, 23 + 2 * k, f"Verkehr {k}") for k in range(5)]
-    # sector groups of five or more under a category: their members are the senders
+    # sector groups of five or more under a category: their members are the senders, filed under that category
     outline = [(0, 1, "1 Kantone"), *cantons, (0, 13, "2 Verbände"), (1, 13, "Energie"), *energy,
                (1, 23, "Verkehr"), *transport]
     out = [(s[0], s[1]) for s in _senders(outline, 32)]
     assert out[:6] == [(f"Kanton {c}", "1 Kantone") for c in ["BE", "UR", "ZG", "VS", "TI", "JU"]]
-    assert out[6:] == [(f"Energie {k}", "Energie") for k in range(5)] + [(f"Verkehr {k}", "Verkehr") for k in range(5)]
+    assert out[6:] == [(f"Energie {k}", "2 Verbände") for k in range(5)] + [(f"Verkehr {k}", "2 Verbände") for k in range(5)]
     # a bundle named as one, and a file merged in without a name
     outline = [(0, 1 + 2 * k, f"Kanton {c}") for k, c in enumerate(["BE", "UR", "ZG", "VS"])]
     outline += [(0, 9, "Sammelmappe Parteien"), (1, 9, "FDP"), (1, 11, "SP"), (0, 13, ".pdf"), (1, 13, "SVP"), (1, 15, "Grüne")]
     assert [s[0] for s in _senders(outline, 16)] == ["Kanton BE", "Kanton UR", "Kanton ZG", "Kanton VS", "FDP", "SP", "SVP", "Grüne"]
+    # a file without a name whose bookmarks are its headings is one unnamed submission
+    outline = [(0, 1 + 2 * k, f"Kanton {c}") for k, c in enumerate(["BE", "UR", "ZG", "VS"])]
+    outline += [(0, 9, ".pdf"), (1, 10, "Einleitung"), (1, 11, "Fazit"), (0, 13, "Kanton TI")]
+    assert [(s[0], s[2]) for s in _senders(outline, 14)][-2:] == [(None, 9), ("Kanton TI", 13)]
 
 
 def test_senders_from_outline_keeps_a_letters_parts_together():
@@ -687,8 +691,12 @@ def test_sender_level_skips_a_thin_top_level():
     outline = [(0, 1, "Deckblatt"), (0, 2, "Inhaltsverzeichnis"), (0, 3, "Stellungnahmen zur Vernehmlassung")]
     for b, title in enumerate(["1. Kantone", "2. Parteien", "3. Organisationen"]):
         outline.append((1, 3 + 20 * b, title))
-        outline += [(2, 3 + 20 * b + 2 * k, f"Absender {b}-{k}") for k in range(10)]
+        outline += [(2, 3 + 20 * b + 2 * k, f"Verband {b}-{k}") for k in range(10)]
     assert ps._sender_level(outline) == 2
+    # letters beside the bundle at the thin level stay senders
+    outline = [(0, 1, "Kanton BE"), (0, 2, "Kanton UR"), (0, 3, "Stellungnahmen zur Vernehmlassung")] + [
+        (1, 3 + k, f"Verband {k}") for k in range(30)]
+    assert [s[0] for s in _senders(outline, 40)][:3] == ["Kanton BE", "Kanton UR", "Verband 0"]
 
 
 def test_parse_statement_gives_a_page_split_title_its_first_line_back():
@@ -718,6 +726,15 @@ eine Pauschale?
 Akzeptanz JA
 Gegenvorschlag --
 Begründung --
+Titel 2.9 Befürworten Sie Art. 5?
+Akzeptanz NEIN
+Gegenvorschlag --
+Begründung Wir lehnen ab.
+Art. 5 ist abzulehnen.
+""", """Titel Anhang 3 (Art. 37 Abs. 3)
+Akzeptanz JA
+Gegenvorschlag --
+Begründung --
 """, """Titel ausser bei Kleinfahrzeugen?
 Akzeptanz NEIN
 """]
@@ -728,4 +745,6 @@ Akzeptanz NEIN
          "NEIN", "Weil."),
         ("2.7 Befürworten Sie das Verbot?", "JA", "Nur\n120 Fr./t sind tragbar."),  # no question number: kept
         ("2.8 Befürworten Sie eine Pauschale?", "JA", None),
+        ("2.9 Befürworten Sie Art. 5?", "NEIN", "Wir lehnen ab.\nArt. 5 ist abzulehnen."),  # a sentence: kept
+        ("Anhang 3 (Art. 37 Abs. 3)", "JA", None),
         ("ausser bei Kleinfahrzeugen?", "NEIN", None)]

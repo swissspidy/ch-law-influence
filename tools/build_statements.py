@@ -128,6 +128,11 @@ DOCUMENT_TAIL = re.compile(r"[\s_-]*(?:\b|(?<=\d))(?:RRB[\s_-]+)?(?:Missiv|Schre
                            r"|Fragebogen|Antwortformular|Antwortenblatt|Formular)\b.*$", re.I)
 
 
+# a bundle's serial number: "15 OW-…" then "15b OW-…" (its enclosure) are one submission; "27a Die
+# Mitte" and "27b Grüne" are two, and so are "01_Kanton AG" and "01_Kanton AI" (a category's number)
+SERIAL = re.compile(r"^(\d{1,3})([a-z]?)\s")  # not a date: "2025 05 08 …"
+
+
 def same_submission(prev: str, name: str) -> bool:
     """Whether two bookmarks in a row are documents of one submission: the same glued number
     ("3Stellungnahme …", "3Antwortformular") or the same name before a document label."""
@@ -182,8 +187,10 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
                 if stance := clean_stance(art["stance"]):  # counted by the whole title, shown shortened
                     act["articles"].setdefault(art["title"] or "(no title)", collections.Counter())[stance] += 1
     rows: list[dict] = []
+    serial = None
     for s in senders:
         row = {"name": clean_name(s["name"]), "category": clean_category(s["category"])}
+        prev_serial, serial = serial, SERIAL.match((s["name"] or "").replace("_", " ").strip())
         if s.get("acts"):  # an online-form submission: named on its contact page
             row["form"] = True
             overall = {n: v for n, a in s["acts"].items() if (v := clean_stance(a["overall"]))}
@@ -198,7 +205,9 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
                 NOT_A_SENDER.search(name) or OWN_PAGES.match(name) or NO_NAME.match(name)):
             continue
         if name and rows and (last := rows[-1]) and not last.get("form") and last["name"] and \
-                last["category"] == row["category"] and same_submission(last["name"], name):
+                last["category"] == row["category"] and (same_submission(last["name"], name) or (
+                    prev_serial and serial and serial.group(1) == prev_serial.group(1) and not prev_serial.group(2)
+                    and serial.group(2))):
             if name == DOCUMENT_TAIL.sub("", last["name"]).strip():
                 last["name"] = name  # the bookmark that names the sender alone
             continue  # the next document of the submission just listed

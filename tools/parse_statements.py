@@ -208,19 +208,27 @@ def pdf_outline(path: Path, timeout: float | None = None) -> list[tuple[int, int
 
 
 def _sender_level(outline: list[tuple[int, int, str]]) -> int:
+    return _sender_levels(outline)[0]
+
+
+def _sender_levels(outline: list[tuple[int, int, str]]) -> tuple[int, set[int]]:
     """The first bookmark depth, from the top, where most bookmarks have no children; a top level of
     a few bookmarks (the bundle's title, a blank page) over ten times as many, at most three levels
-    deeper, is no sender level. Deeper outlines are a PDF's structure tree, not senders."""
+    deeper, is no sender level, though the senders among its leaves stay (the thin levels). Deeper
+    outlines are a PDF's structure tree, not senders."""
     count, parents_of_kids = collections.Counter(), collections.Counter()
     for i, (depth, _, _) in enumerate(outline):
         count[depth] += 1
         parents_of_kids[depth] += i + 1 < len(outline) and outline[i + 1][0] > depth
-    level = min(count, default=0)
-    while level < max(count, default=0) and (parents_of_kids[level] >= count[level] / 2 or (
-            parents_of_kids[level] and max(count) - level <= 3
-            and count[level] * 10 <= sum(n for d, n in count.items() if d > level))):
+    level, thin = min(count, default=0), set()
+    while level < max(count, default=0):
+        if parents_of_kids[level] < count[level] / 2:
+            if not (parents_of_kids[level] and max(count) - level <= 3
+                    and count[level] * 10 <= sum(n for d, n in count.items() if d > level)):
+                break
+            thin.add(level)
         level = min(d for d in count if d > level)
-    return level
+    return level, thin
 
 
 # What a bookmark at the sender level can be besides a sender's name. Bundles merge each letter
@@ -260,7 +268,7 @@ FRONT_BOOKMARK = re.compile(
 GENERIC_BOOKMARK = re.compile(
     r"^(?:(?:Page|Seite) 1|-+|\d+|Document|NewDocument|Dokument|Figure|img\d*|.?\.pdf|Stellungnahme(?: von)?:?|"
     r"Vernehmlassung(?:santwort)?|Consultation|Prise de position|Mesdames,? Messieurs,?|Sehr geehrte.*|Madame(?:,? Monsieur)?,?|"
-    r"Untitled|Unbenannt|(?:An|Von|Cc|Betreff|Gesendet):.*|.*:)$", re.I)
+    r"Untitled|Unbenannt|Page vierge|Leerseite|Leere Seite|Blank page|(?:An|Von|Cc|Betreff|Gesendet):.*|.*:)$", re.I)
 # a bookmark gathering several senders' documents under the name of the file they were merged into
 BUNDLE_BOOKMARK = re.compile(r"Sammelmappe|Zusammenfassung|Zusammenstellung|(?:^|[\W_])Alle$", re.I)
 PAGE_BOOKMARK = re.compile(r"^(?:Page|Seite) \d+$", re.I)  # a page of the document before
@@ -321,7 +329,7 @@ def _outline_entries(outline: list[tuple[int, int, str]]) -> tuple[list[dict], d
     children; a bookmark at that level whose title names a category is one, and its children are
     the senders; a bookmark whose children read like its siblings (same leading word as many of
     them) holds senders filed one level too deep."""
-    level = _sender_level(outline)
+    level, thin = _sender_levels(outline)
     lead = lambda t: (re.findall(r"[^\W\d_]+", t.lower()) or [""])[0]  # noqa: E731
     sibling_lead = collections.Counter(lead(t) for d, _, t in outline if d == level)
     at_level = {_norm(t).lower() for d, _, t in outline if d == level}
@@ -367,8 +375,13 @@ def _outline_entries(outline: list[tuple[int, int, str]]) -> tuple[list[dict], d
         return bool(numbered.match(title)) and any(
             k != i and numbered.match(outline[k][2]) and bookmark_kind(outline[k][2]) == "category" for k in siblings)
 
-    def nameless(i: int) -> bool:  # a file merged in without a name (".pdf"): it only holds bookmarks
-        return bool(re.fullmatch(r"\.?pdf|", _norm(outline[i][2]), re.I))
+    def nameless(i: int) -> bool:
+        """A file merged in without a name (".pdf") whose bookmarks name senders, not its headings."""
+        if not re.fullmatch(r"\.?pdf|", _norm(outline[i][2]), re.I):
+            return False
+        direct = [k for k in kids[i] if outline[k][0] == outline[i][0] + 1]
+        named = [k for k in direct if bookmark_kind(outline[k][2]) in ("sender", "category", "range") or nameless(k)]
+        return bool(named) and len(named) * 2 >= len(direct)  # files without names can nest: ".pdf" > ".pdf" > "A-G.pdf"
 
     entries, groups, parents = [], {}, {}
     promote: dict[int, str | None] = {}  # child index -> its category, for senders one level too deep
@@ -378,7 +391,11 @@ def _outline_entries(outline: list[tuple[int, int, str]]) -> tuple[list[dict], d
             del parents[d]
         parent = parents.get(max((d for d in parents if d < depth), default=-1))
         if depth < level:
-            groups[page] = title
+            leaf = not (i + 1 < len(outline) and outline[i + 1][0] > depth)
+            if depth in thin and leaf and bookmark_kind(title) == "sender" and re.search(r"[^\W\d_]{3}", title):  # not "K1"
+                entries.append({"title": title, "category": parent, "page": page})  # a letter beside the bundle
+            else:
+                groups[page] = title
             continue
         inner = [k for k in kids[i] if outline[k][0] == depth + 1]
         if i in promote and inner and (nameless(i) or bookmark_kind(title) in ("category", "range") or is_group(i)):
@@ -398,8 +415,10 @@ def _outline_entries(outline: list[tuple[int, int, str]]) -> tuple[list[dict], d
             continue
         if direct and (kind == "category" or (kind == "sender" and is_group(i))):
             groups[page] = title
-            for k in direct:
-                promote[k] = title
+            outer = parent if kind == "sender" and parent and (bookmark_kind(parent) == "category" or (
+                numbered.match(parent) and not BUNDLE_BOOKMARK.search(_norm(parent)))) else title
+            for k in direct:  # a named group keeps the category it is filed under ("Insieme" in "07-Andere")
+                promote[k] = outer
             continue
         own = _key(title)[:2]
         alike = [k for k in direct if lead(outline[k][2]) and sibling_lead[lead(outline[k][2])] >= 3
@@ -548,6 +567,8 @@ def find_senders(outline: list[tuple[int, int, str]], pages: list[str]) -> list[
 
 
 TITLE_LINES = 10  # how far below "Titel" its "Akzeptanz" may be
+SENTENCE_END = (".", "!", ";", ":")  # a question cut by a page break ends mid-sentence, or with "?" when whole
+TITLE_START = re.compile(r"^(?:Anhang|Annexe?|Allegato|Art\.|Artikel|Ziff\.|Abschnitt|Kapitel|Chapitre|Capitolo|Titel)\b")
 QUESTION_START = re.compile(r"^(?:\d+(?:\.\d+)+\.?|\d+\.|Art\.|§)\s")  # "2.6 Befürworten ...", "1. Allgemein", "Art. 5 ..."
 
 
@@ -628,10 +649,10 @@ def parse_statement(pages: list[str]) -> dict:
                 target, field, expect = act, "reason", set()
             elif label == "Titel":
                 first = value or (lines[i] if i < len(lines) else "")  # "Titel" can stand alone on its line
-                if i - 1 in page_starts and first and not QUESTION_START.match(first):
+                if i - 1 in page_starts and first and not QUESTION_START.match(first) and not TITLE_START.match(first):
                     if field and target is not None:
                         value = _reclaim_title(target, field, value)
-                    elif stray and QUESTION_START.match(stray[-1]):
+                    elif stray and QUESTION_START.match(stray[-1]) and not stray[-1].endswith(SENTENCE_END):
                         value = f"{stray[-1]} {value}".strip()
                 target = {"title": "", "stance": None, "counter_proposal": None, "reason": None}
                 act["articles"].append(target)
@@ -667,10 +688,11 @@ def parse_statement(pages: list[str]) -> dict:
 
 def _reclaim_title(target: dict, field: str, value: str) -> str:
     """A title cut by a page break prints its first lines before the "Titel" label, so they end
-    the previous field: move them back from the last line that starts a question."""
+    the previous field: move them back from the last line that starts a question, unless they end a
+    sentence ("Art. 5 ist abzulehnen."): a question cut off mid-line does not."""
     lines = (target.get(field) or "").split("\n")
     for k in range(len(lines) - 1, max(len(lines) - 4, 0) - 1, -1):
-        if QUESTION_START.match(lines[k]):
+        if QUESTION_START.match(lines[k]) and not lines[-1].endswith(SENTENCE_END):
             target[field] = "\n".join(lines[:k]) or None
             return " ".join(lines[k:] + [value]).strip()
     return value

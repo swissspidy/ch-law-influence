@@ -279,3 +279,12 @@ def test_alphabetical_bundles_are_headings():
 def test_sender_base_drops_brackets_around_the_name():
     assert bs.sender_base("2a (BE)") == "BE"
     assert bs.sender_base("1a SGV") == "SGV"
+
+
+def test_summarize_merges_a_bundles_enclosures_by_serial_number():
+    names = [("15 OW-#1249197-v1-Vernehmlassung BAG", None), ("15b OW-#1248659-v1-Mitbericht LdU", None),
+             ("01 Kanton AG", None), ("01 Kanton AI", None),
+             ("27a Die Mitte", None), ("27b Grüne", None)]
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], [_sender(n, c) for n, c in names], 20)
+    assert [s["name"] for s in out["senders"]] == [
+        "OW-#1249197-v1-Vernehmlassung BAG", "Kanton AG", "Kanton AI", "27a Die Mitte", "27b Grüne"]
