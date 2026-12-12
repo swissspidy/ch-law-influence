@@ -299,6 +299,13 @@ def test_a_skipped_waiver_does_not_carry_its_serial():
     assert [s["name"] for s in out["senders"]] == ["Kanton BE", "15b Kanton OW"]
 
 
+def test_a_skipped_row_with_another_serial_ends_the_serial_run():
+    rows = [_sender("15 Kanton BE", "Kantone"), _sender("16 Kanton UR", "Kantone"), _sender("15b Verband X", "Kantone")]
+    rows[1]["waiver"] = True
+    out = bs.summarize("proj/2021/1/cons_1", ["u"], rows, 20)
+    assert [s["name"] for s in out["senders"]] == ["Kanton BE", "15b Verband X"]
+
+
 def test_summarize_merges_a_repeated_serial_only_where_each_sender_has_one():
     names = [(f"{n} {v}", None) for n, v in enumerate(["SGB", "SBV", "VCS", "WWF", "TCS", "SVP", "SP", "FDP", "GLP", "EVP", "BDP"], 1)] + [
         ("58 2021-07-06 Brief BAG Henkel", None), ("58 Henkel AG Vernehmlassung", None)]

@@ -236,6 +236,8 @@ def summarize(cid: str, urls: list[str], senders: list[dict], pages: int) -> dic
         name = row["name"]
         if s.get("waiver") or re.search(r"\bVerzicht", row["category"] or "") or name and (
                 NOT_A_SENDER.search(name) or OWN_PAGES.match(name) or NO_NAME.match(name)):
+            if serial and row_serial and serial.group(1) != row_serial.group(1):
+                row_serial = None  # "15 A", a skipped "16 …", "15b B": not adjacent any more
             continue
         if name and rows and (last := rows[-1]) and not last.get("form") and last["name"] and \
                 last["category"] == row["category"] and (same_submission(last["name"], name) or (
